@@ -13,3 +13,4 @@
 *.py text eol=lf
 *.html text eol=lf
 *.a binary
+licenses/** linguist-documentation

@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 174" width="760" height="174" role="img" aria-labelledby="title desc">
+  <title id="title">在 Windows 上收起和展开 JustNow</title>
+  <desc id="desc">点击文件面板右上角的叉号可收起列表。点击文件框底部、打开按钮左边的 JustNow 恢复列表。</desc>
+  <defs>
+    <g id="mark">
+      <rect width="22" height="22" fill="#00796c" rx="6"/>
+      <path d="m5 13 2 2 9-9M8 6h8v6" stroke="white" stroke-width="2" fill="none"/>
+    </g>
+  </defs>
+  <rect width="760" height="174" rx="15" fill="#f3f5f8"/>
+  <g font-family="Segoe UI, Microsoft YaHei UI, PingFang SC, sans-serif" fill="#202124">
+    <g font-size="15" font-weight="600">
+      <text x="24" y="31">1　收起列表</text>
+      <text x="400" y="31">2　重新展开</text>
+    </g>
+    <g transform="translate(24 46)">
+      <rect width="336" height="108" fill="white" stroke="#d0d2d7" rx="6"/>
+      <use href="#mark" x="17" y="15"/>
+      <text x="47" y="31" font-size="15" font-weight="600">JustNow</text>
+      <path d="M273 19a7 7 0 1 0 6 6 M273 15v5h-5" stroke="#61656d" fill="none" stroke-width="1.4"/>
+      <rect x="291" y="10" width="32" height="32" rx="7" fill="#e4effc" stroke="#1264ad" stroke-width="1.5"/>
+      <path d="m301 20 12 12m0-12-12 12" stroke="#202124" stroke-width="1.6"/>
+      <rect x="14" y="51" width="308" height="47" rx="9" fill="#f4f5f7"/>
+      <rect x="28" y="64" width="28" height="21" rx="3" fill="#d4edf0"/>
+      <path d="m29 82 9-10 5 5 5-7 7 12" fill="#00796c"/>
+      <text x="69" y="71" font-size="14">剪贴板图片</text>
+      <text x="69" y="88" font-size="12" fill="#61656d">960 × 600 · PNG</text>
+      <path d="M283 74h16l-6-6m6 6-6 6" stroke="#1264ad" stroke-width="1.4" fill="none"/>
+    </g>
+    <path d="M370 100h19l-7-7m7 7-7 7" stroke="#76818d" stroke-width="2" fill="none"/>
+    <g transform="translate(400 46)" font-size="13.5">
+      <rect width="336" height="108" rx="6" fill="#f9f9f9" stroke="#d0d2d7"/>
+      <rect x="15" y="16" width="306" height="28" rx="3" fill="white" stroke="#bfc2c9"/>
+      <text x="25" y="35">产品说明.pdf</text>
+      <path d="m302 27 5 5 5-5" fill="none" stroke="#61656d"/>
+      <rect x="33" y="61" width="94" height="29" fill="#e4effc" stroke="#1264ad" stroke-width="1.5"/>
+      <use href="#mark" transform="translate(42 68) scale(.72)"/>
+      <text x="64" y="81" font-weight="600">JustNow</text>
+      <rect x="139" y="61" width="85" height="29" rx="4" fill="#1264ad"/>
+      <text x="181.5" y="81" fill="white" text-anchor="middle">打开(O)</text>
+      <rect x="236" y="61" width="85" height="29" rx="4" fill="white" stroke="#d0d2d7"/>
+      <text x="278.5" y="81" text-anchor="middle">取消</text>
+    </g>
+  </g>
+</svg>

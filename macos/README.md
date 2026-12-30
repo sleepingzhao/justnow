@@ -1,6 +1,8 @@
 # JustNow for macOS 0.4.0
 
-在系统「打开」窗口显示最近文件。支持 macOS 13 或更高版本，下载包适用于 Apple Silicon，源码支持 Intel 构建。AppKit 负责菜单栏和非激活面板，SwiftUI 负责界面，Rust 负责文件筛选、排序和 PNG 编码。
+**纯离线运行，无需联网或登录。** JustNow 在本机整理最近文件和剪贴板历史，不上传文件或剪贴板内容。剪贴板历史默认关闭，开启后只在本机内存保留到本次运行结束。
+
+支持 macOS 13 或更高版本，下载包适用于 Apple Silicon，源码支持 Intel 构建。AppKit 负责菜单栏和非激活面板，SwiftUI 负责界面，Rust 负责文件筛选、排序和 PNG 编码。
 
 ## 剪贴板历史
 
