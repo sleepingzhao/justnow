@@ -291,6 +291,10 @@ extension AppController {
 
     func chooseImage() {
         guard !busy, !folded, target != nil || standalone || activeDemo != nil else { return }
+        // The inset surface handles the original press. A button action
+        // without a press cannot start a native drag.
+        guard !insetList else { notice = "请点按剪贴板图片选中"; return }
+        preparedImage = nil
         let data: Data
         do { data = try ClipboardImage.read() } catch {
             notice = ClipboardImage.Failure.empty.rawValue
@@ -298,24 +302,20 @@ extension AppController {
         }
         let token = beginSelection()
         let destination = target
-        preparedImage = nil
-        imageWorker.async { [weak self] in
-            let result = Result { try ClipboardImage.encode(data) }
-            DispatchQueue.main.async { [weak self] in
-                guard let self, !token.cancelled else { return }
-                switch result {
-                case .success(let url):
-                    self.preparedImage = url
-                    if let destination, destination.action != nil, destination.same(as: self.target) {
-                        self.submit(url, to: destination, token: token)
-                    } else {
-                        self.cancelSelection()
-                        self.notice = self.insetList ? "点右侧图片图标选中，再按回车确认" : "图片已生成，可拖动图片到目标窗口"
-                    }
-                case .failure(let error):
+        clipboardImages.prepare(data).onReady { [weak self] result in
+            guard let self, !token.cancelled else { return }
+            switch result {
+            case .success(let url):
+                self.preparedImage = url
+                if let destination, destination.action != nil, destination.same(as: self.target) {
+                    self.submit(url, to: destination, token: token)
+                } else {
                     self.cancelSelection()
-                    self.notice = (error as? ClipboardImage.Failure)?.rawValue ?? "无法生成图片"
+                    self.notice = self.insetList ? "点按剪贴板图片选中" : "图片已生成，可拖动图片到目标窗口"
                 }
+            case .failure(let error):
+                self.cancelSelection()
+                self.notice = (error as? ClipboardImage.Failure)?.rawValue ?? "无法生成图片"
             }
         }
     }

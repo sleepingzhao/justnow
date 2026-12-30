@@ -15,9 +15,14 @@ enum OriginalFileDrag {
     }
 }
 
+enum NativeFileSource: Equatable {
+    case file(URL)
+    case clipboard
+}
+
 @MainActor
 struct NativeFileDragSurface: NSViewRepresentable {
-    let file: URL
+    let source: NativeFileSource
     var enabled = true
     var app: AppController?
     var click: (() -> Void)? = nil
@@ -31,7 +36,7 @@ struct NativeFileDragSurface: NSViewRepresentable {
     }
 
     func updateNSView(_ view: NativeFileDragView, context: Context) {
-        view.file = file
+        view.source = source
         view.enabled = enabled
         view.app = app
         view.click = click
@@ -67,7 +72,7 @@ private final class FilePressGesture: NSGestureRecognizer {
 
 @MainActor
 final class NativeFileDragView: NSView, NSDraggingSource {
-    var file: URL?
+    var source: NativeFileSource?
     weak var app: AppController?
     var enabled = true
     var click: (() -> Void)?
@@ -86,9 +91,9 @@ final class NativeFileDragView: NSView, NSDraggingSource {
 
     @available(macOS 27, *)
     @objc private func pressedFile(_ gesture: FilePressGesture) {
-        guard gesture.state == .began, let event = gesture.press, enabled, let file,
+        guard gesture.state == .began, let event = gesture.press, enabled, let source,
               let app, app.insetList else { return }
-        app.startHandoff(file, from: self, event: event, gesture: gesture)
+        app.startHandoff(source, from: self, event: event, gesture: gesture)
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -111,25 +116,26 @@ final class NativeFileDragView: NSView, NSDraggingSource {
 
     override func mouseDown(with event: NSEvent) {
         pressed = nil
-        guard enabled, let file else { return }
+        guard enabled, let source else { return }
         if let app, app.insetList {
-            app.startHandoff(file, from: self, event: event)
+            app.startHandoff(source, from: self, event: event)
             return
         }
+        guard case .file(let file) = source else { return }
         pressed = (event, file)
     }
 
     override func mouseUp(with event: NSEvent) {
         let start = pressed
         pressed = nil
-        guard enabled, let start, start.file == file,
+        guard enabled, let start, source == .file(start.file),
             bounds.contains(convert(event.locationInWindow, from: nil))
         else { return }
         click?()
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard enabled, let start = pressed, start.file == file else { return }
+        guard enabled, let start = pressed, source == .file(start.file) else { return }
         let x = event.locationInWindow.x - start.event.locationInWindow.x
         let y = event.locationInWindow.y - start.event.locationInWindow.y
         guard x * x + y * y >= 16 else { return }

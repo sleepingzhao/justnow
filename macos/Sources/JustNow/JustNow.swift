@@ -80,7 +80,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
 
     let axWorker = DispatchQueue(label: "app.justnow.accessibility", qos: .userInitiated)
     let fileWorker = DispatchQueue(label: "app.justnow.library", qos: .utility)
-    let imageWorker = DispatchQueue(label: "app.justnow.image", qos: .userInitiated)
+    let clipboardImages = ClipboardImageStore()
     var settings: NSWindow?
     var panel: CompanionPanel?
     var demo: NSOpenPanel?
@@ -98,7 +98,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installMenu()
-        imageWorker.async { Core.cleanExpiredImages() }
+        clipboardImages.startCleanup()
         let center = NSWorkspace.shared.notificationCenter
         for event in [
             NSWorkspace.didActivateApplicationNotification, NSWorkspace.activeSpaceDidChangeNotification,

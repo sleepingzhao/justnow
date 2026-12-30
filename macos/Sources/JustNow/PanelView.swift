@@ -132,31 +132,42 @@ struct PanelView: View {
         }.padding(.horizontal, 10).frame(height: 47)
     }
 
-    @ViewBuilder private var clipboard: some View {
+    private var clipboardHint: String {
+        if app.insetList { return "单击选中图片，回车打开" }
+        if app.preparedImage != nil { return "可拖动右侧图标使用这张图片" }
+        if app.target?.action != nil { return "点击使用剪贴板中的图片" }
+        return "点击生成 PNG，再拖出图片"
+    }
+
+    private var clipboard: some View {
         HStack(spacing: 7) {
             Button(action: app.chooseImage) {
                 HStack(spacing: 10) {
                     Image(systemName: "doc.on.clipboard").font(.system(size: 18, weight: .medium))
                         .foregroundColor(justNowTint).frame(width: 33)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(app.preparedImage == nil ? "剪贴板图片" : "重新读取剪贴板图片")
+                        Text("剪贴板图片")
                             .font(.system(size: 13, weight: .semibold))
-                        Text(app.preparedImage == nil ? "点击时读取，生成临时 PNG" :
-                            (app.insetList ? "点右侧图标选中图片" : "拖动右侧图标使用刚生成的图片"))
+                        Text(clipboardHint)
                             .foregroundColor(.secondary).font(.system(size: 11)).lineLimit(1)
                     }
                     Spacer(minLength: 0)
                 }.frame(height: 54).contentShape(Rectangle())
             }.buttonStyle(.plain).disabled(app.busy)
-            if let image = app.preparedImage {
+            if !app.insetList, let image = app.preparedImage {
                 Image(systemName: "photo.fill").font(.system(size: 18)).foregroundColor(justNowTint)
-                    .padding(6).overlay(NativeFileDragSurface(file: image, enabled: !app.busy, app: app))
-                    .help(app.insetList ? "选中这张临时 PNG" : "拖出这张临时 PNG")
+                    .padding(6).overlay(NativeFileDragSurface(source: .file(image), enabled: !app.busy, app: app))
+                    .help("拖出这张临时 PNG")
             }
         }
         .padding(.horizontal, 9)
         .background(justNowTint.opacity(hover.overImage ? 0.17 : 0.085))
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay {
+            if app.insetList {
+                NativeFileDragSurface(source: .clipboard, enabled: !app.busy, app: app)
+            }
+        }
         .onHover { hover.overImage = $0 }
         .padding(.horizontal, 13)
     }
@@ -210,7 +221,7 @@ struct PanelView: View {
         .buttonStyle(.plain).disabled(app.busy)
         .overlay(
             NativeFileDragSurface(
-                file: file.url, enabled: !app.busy, app: app,
+                source: .file(file.url), enabled: !app.busy, app: app,
                 click: { app.chooseFile(file.url) },
                 hover: { inside in
                     if inside { hover.hovered = file.id }

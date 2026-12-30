@@ -2,16 +2,18 @@
 
 打开文件、添加附件或上传图片时，JustNow 会在系统文件框旁列出最近修改的文件。可以直接点选文件，也可以把剪贴板里的图片转成 PNG 使用。两端均在本机运行，无需登录或安装浏览器扩展。
 
-## 下载 0.3.0
+## 下载
 
 | 系统 | 下载 | 快速体验 |
 | --- | --- | --- |
-| Windows 10/11 x64 | [Windows ZIP](https://github.com/sleepingzhao/justnow/releases/download/v0.3.0/JustNow-Windows-x64-0.3.0.zip) | 解压运行 JustNow.exe，双击托盘图标 |
-| macOS 13+ · Apple Silicon | [Mac ZIP](https://github.com/sleepingzhao/justnow/releases/download/v0.3.0/JustNow-macOS-arm64-0.3.0.zip) | 解压后将 JustNow.app 放入「应用程序」，从菜单栏选择「试选文件…」 |
+| Windows 10/11 x64 | [Windows 0.3.0 ZIP](https://github.com/sleepingzhao/justnow/releases/download/v0.3.0/JustNow-Windows-x64-0.3.0.zip) | 解压运行 JustNow.exe，双击托盘图标 |
+| macOS 13+ · Apple Silicon | [Mac 0.3.1 ZIP](https://github.com/sleepingzhao/justnow/releases/download/v0.3.1/JustNow-macOS-arm64-0.3.1.zip) | 解压后将 JustNow.app 放入「应用程序」，从菜单栏选择「试选文件…」 |
 
 [全部版本与校验值](https://github.com/sleepingzhao/justnow/releases) · [Mac 设置与源码构建](macos/README.md) · [本地试用指南](docs/TESTING.zh-CN.md)
 
 Mac 首次使用时请先添加来源文件夹。要跟随其他应用的原生打开框，在「设置与权限 → 管理权限」中选择需要的应用。看到「单击选中 · 回车打开」时，请核对系统高亮的文件，再按回车确认。
+
+Mac 上用 ⌃⇧⌘4 截图到剪贴板，打开文件框后单击「剪贴板图片」这一行即可尝试选中截图。连续点同一张图会复用临时 PNG。
 
 JustNow 不发起上传。接收文件的应用可能在打开后立即上传，建议先用本地试选熟悉操作。Mac 包使用临时签名，未经 Apple 公证。Windows 包未使用商业代码签名。
 

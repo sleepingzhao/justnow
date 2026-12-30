@@ -13,11 +13,11 @@ final class FileHandoff: NSObject, NSDraggingSource {
     private weak var app: AppController?
     private let destination: Destination
     private let number: Int
-    private let file: URL
     private let bounds: CGRect
     private var began = false
+    private var image: ClipboardFile?
 
-    init?(app: AppController, file: URL, panel: NSPanel, event: NSEvent) {
+    init?(app: AppController, panel: NSPanel, event: NSEvent) {
         let point = panel.convertPoint(toScreen: event.locationInWindow)
         let number = NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: panel.windowNumber)
         guard number > 0, let top = NSScreen.screens.first?.frame.maxY,
@@ -36,7 +36,6 @@ final class FileHandoff: NSObject, NSDraggingSource {
         }
         self.app = app
         self.number = number
-        self.file = file
     }
 
     // Read metadata for the single window directly under the pressed row.
@@ -62,14 +61,28 @@ final class FileHandoff: NSObject, NSDraggingSource {
         }
     }
 
-    func begin(in view: NSView, event: NSEvent, gesture: NSGestureRecognizer?) {
-        guard current, let writer = OriginalFileDrag.writer(for: file) else {
-            finish(accepted: false)
-            return
+    func begin(_ source: NativeFileSource, in view: NSView, event: NSEvent, gesture: NSGestureRecognizer?) {
+        guard current, let app else { finish(accepted: false); return }
+        let writer: NSPasteboardItem?
+        switch source {
+        case .file(let file):
+            writer = OriginalFileDrag.writer(for: file)
+        case .clipboard:
+            // Read only after the row, press, permission and target have all
+            // been checked. Never replay the press after encoding finishes.
+            guard let data = try? ClipboardImage.read() else {
+                finish(accepted: false, message: ClipboardImage.Failure.empty.rawValue)
+                return
+            }
+            guard current else { finish(accepted: false); return }
+            image = app.clipboardImages.prepare(data)
+            writer = image?.writer()
         }
+        guard let writer else { finish(accepted: false); return }
         let item = NSDraggingItem(pasteboardWriter: writer)
         let point = view.convert(event.locationInWindow, from: nil)
-        let icon = NSImage(systemSymbolName: "doc.fill", accessibilityDescription: nil) ?? NSImage(size: .zero)
+        let icon = NSImage(systemSymbolName: image == nil ? "doc.fill" : "photo.fill",
+                           accessibilityDescription: nil) ?? NSImage(size: .zero)
         item.setDraggingFrame(NSRect(x: point.x - 12, y: point.y - 12, width: 24, height: 24), contents: icon)
         let session: NSDraggingSession?
         if #available(macOS 27, *), let gesture {
@@ -79,7 +92,7 @@ final class FileHandoff: NSObject, NSDraggingSource {
         }
         guard let session else { finish(accepted: false); return }
         session.animatesToStartingPositionsOnCancelOrFail = false
-        guard app?.handoff === self else { return }
+        guard app.handoff === self else { return }
         // The start is asynchronous. Recover only if AppKit never started;
         // a released button does not mean the system has finished the drop.
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
@@ -112,19 +125,31 @@ final class FileHandoff: NSObject, NSDraggingSource {
         finish(accepted: !operation.isEmpty && bounds.contains(point))
     }
 
-    private func finish(accepted: Bool) {
+    private func finish(accepted: Bool, message: String? = nil) {
         guard let app, app.handoff === self else { return }
         guard current else { app.detach(); return }
+        var failure = message
+        if let image {
+            switch image.completed {
+            case .failure(let error):
+                failure = (error as? ClipboardImage.Failure)?.rawValue ?? "无法生成图片"
+            case nil:
+                failure = "图片正在准备，请稍后再点一次"
+            case .success:
+                break
+            }
+        }
+        let selected = accepted && failure == nil
         if case .host(let target) = destination {
-            AX.trace(target.pid, accepted ? "handoff.accepted" : "handoff.incomplete")
+            AX.trace(target.pid, selected ? "handoff.accepted" : "handoff.incomplete")
         }
         app.cancelSelection()
-        if accepted {
+        if selected {
             // A drop is not proof of an exact selection. Leave confirmation
             // to the native panel and uncover it for review.
             app.closeOrFold()
         } else {
-            app.notice = "请核对选中的文件，或重新点选"
+            app.notice = failure ?? "请核对选中的文件，或重新点选"
         }
         app.nextProbe = .distantPast
         app.tick()
@@ -132,7 +157,8 @@ final class FileHandoff: NSObject, NSDraggingSource {
 }
 
 extension AppController {
-    func startHandoff(_ file: URL, from view: NSView, event: NSEvent, gesture: NSGestureRecognizer? = nil) {
+    func startHandoff(_ source: NativeFileSource, from view: NativeFileDragView, event: NSEvent,
+                      gesture: NSGestureRecognizer? = nil) {
         // A fresh press at the same point can be counted as a double or
         // triple click even after the previous attempt failed. Only an
         // in-flight operation, not AppKit's click count, blocks a retry.
@@ -140,10 +166,13 @@ extension AppController {
             let panel, panel.isVisible, view.window === panel, event.window === panel,
             event.type == .leftMouseDown,
             event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
-            files.contains(where: { $0.url == file }) || preparedImage == file
+            view.source == source, view.enabled, panel.handoffRow(at: event.locationInWindow) === view
         else { return }
-        guard Selection.usable(file) else { notice = SelectionOutcome.unavailable.message; return }
-        guard let transfer = FileHandoff(app: self, file: file, panel: panel, event: event)
+        if case .file(let file) = source {
+            guard files.contains(where: { $0.url == file }), Selection.usable(file)
+            else { notice = SelectionOutcome.unavailable.message; return }
+        }
+        guard let transfer = FileHandoff(app: self, panel: panel, event: event)
         else {
             if let target { AX.trace(target.pid, "handoff.window-mismatch") }
             notice = SelectionOutcome.changed.message
@@ -152,6 +181,6 @@ extension AppController {
         }
         _ = beginSelection()
         handoff = transfer
-        transfer.begin(in: view, event: event, gesture: gesture)
+        transfer.begin(source, in: view, event: event, gesture: gesture)
     }
 }

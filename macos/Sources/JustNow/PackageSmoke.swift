@@ -38,7 +38,8 @@ enum PackageSmoke {
         settings.layoutSubtreeIfNeeded()
         panel.contentView?.layoutSubtreeIfNeeded()
         guard !panel.isVisible, !panel.canBecomeKey,
-            settings.fittingSize.width > 0, panel.contentView != nil,
+            settings.fittingSize.width > 0, let preview = panel.contentView,
+            row(.clipboard, in: preview) == nil,
             Bundle.main.url(forResource: "JustNow", withExtension: "icns") != nil
         else { throw Failed(check: "offscreen companion/settings UI or bundled icon") }
 
@@ -50,14 +51,23 @@ enum PackageSmoke {
         inset.setContentSize(NSSize(width: 276, height: 232))
         guard let content = inset.contentView else { throw Failed(check: "inset content") }
         content.layoutSubtreeIfNeeded()
-        func row(in view: NSView) -> NativeFileDragView? {
-            if let surface = view as? NativeFileDragView { return surface }
+        func row(_ source: NativeFileSource, in view: NSView) -> NativeFileDragView? {
+            if let surface = view as? NativeFileDragView, surface.source == source { return surface }
             for child in view.subviews {
-                if let found = row(in: child) { return found }
+                if let found = row(source, in: child) { return found }
             }
             return nil
         }
-        guard let surface = row(in: content), surface.file == result.files[0].url,
+        guard let imageRow = row(.clipboard, in: content),
+              imageRow.app === model, imageRow.visibleRect.width > 225
+        else { throw Failed(check: "clipboard row only in the inset panel") }
+        for x in [12, imageRow.bounds.midX, imageRow.bounds.maxX - 12] {
+            let point = imageRow.convert(CGPoint(x: x, y: imageRow.bounds.midY), to: nil)
+            guard inset.handoffRow(at: point) === imageRow else {
+                throw Failed(check: "clipboard row hit testing across its full width")
+            }
+        }
+        guard let surface = row(.file(result.files[0].url), in: content),
               surface.enabled, surface.app === model, !surface.visibleRect.isEmpty,
               content.hitTest(surface.convert(CGPoint(x: surface.bounds.midX, y: surface.bounds.midY),
                                               to: content.superview)) === surface
@@ -74,6 +84,6 @@ enum PackageSmoke {
         guard inset.handoffRow(at: CGPoint(x: 12, y: 12)) == nil else { throw Failed(check: "non-row area") }
         model.insetList = false
         guard inset.handoffRow(at: stationary) == nil else { throw Failed(check: "preview uses native drag") }
-        print("PASS JustNow packaged app · offscreen AppKit/SwiftUI · folder bookmark → Rust recent files · exact native drag URL · stationary file row hit testing")
+        print("PASS JustNow packaged app · offscreen AppKit/SwiftUI · folder bookmark → Rust recent files · exact native drag URL · file and clipboard row hit testing")
     }
 }
