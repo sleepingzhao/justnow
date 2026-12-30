@@ -1,0 +1,14 @@
+[package]
+name = "justnow-core"
+version = "0.3.0"
+edition = "2024"
+description = "Local recent files and temporary images for JustNow"
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[features]
+ffi = []
+
+[dependencies]
+png = "0.18"

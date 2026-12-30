@@ -1,0 +1,8 @@
+/.tools/
+/target/
+/dist/
+*.pdb
+/.vs/
+/macos/prebuilt/
+.DS_Store
+__pycache__/

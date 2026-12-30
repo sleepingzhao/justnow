@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>JustNow · 离线文件选择测试</title>
+<style>
+:root {color-scheme:light dark;font:16px/1.6 system-ui}
+body {max-width:36rem;margin:12vh auto;padding:1.5rem}
+h1 {font-size:1.65rem;margin:.4rem 0}
+aside {color:#098d80;font-weight:700}
+p {opacity:.78}
+section {border:1px solid #869a985e;border-radius:16px;padding:1.6rem;margin-top:2rem}
+input {display:block;max-width:100%;font:inherit}
+input::file-selector-button {font:inherit;border:0;color:white;background:#00796f;border-radius:8px;padding:6px 12px;margin-right:12px;cursor:pointer}
+output {display:block;white-space:pre-wrap;overflow-wrap:anywhere;padding-top:1rem;font:14px/1.6 ui-monospace,monospace}
+</style>
+<aside>JustNow</aside>
+<h1>测试浏览器的原生文件窗口</h1>
+<p>此页面仅显示选中文件的名称、大小和类型。没有上传按钮，网页不读取文件内容，也不连接网络。</p>
+<section>
+<input type="file" aria-label="选择测试文件">
+<output>等待选择文件</output>
+</section>
+<script>
+const input = document.querySelector('input')
+const output = document.querySelector('output')
+input.onchange = () => {
+  const file = input.files[0]
+  output.textContent = file ? [file.name, file.size + ' 字节', file.type || '类型未知'].join('\n') : '没有选中文件'
+}
+</script>
+</html>

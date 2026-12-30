@@ -1,0 +1,4 @@
+module JustNowCore {
+    header "JustNowCore.h"
+    export *
+}
