@@ -26,9 +26,7 @@ struct NativeFileDragSurface: NSViewRepresentable {
     func makeNSView(context: Context) -> NativeFileDragView {
         let view = NativeFileDragView()
         view.setAccessibilityElement(false) // Keep the underlying SwiftUI button accessible.
-        #if compiler(>=6.4)
         if #available(macOS 27, *) { view.installFilePress() }
-        #endif
         return view
     }
 
@@ -41,7 +39,6 @@ struct NativeFileDragSurface: NSViewRepresentable {
     }
 }
 
-#if compiler(>=6.4)
 /// Recognize the initial physical press immediately. A pan or long-press
 /// threshold would require movement or lose a quick trackpad tap.
 @available(macOS 27, *)
@@ -67,7 +64,6 @@ private final class FilePressGesture: NSGestureRecognizer {
         super.reset()
     }
 }
-#endif
 
 @MainActor
 final class NativeFileDragView: NSView, NSDraggingSource {
@@ -80,7 +76,6 @@ final class NativeFileDragView: NSView, NSDraggingSource {
     private var monitoring: NSTrackingArea?
     private(set) var filePress: NSGestureRecognizer?
 
-    #if compiler(>=6.4)
     @available(macOS 27, *)
     func installFilePress() {
         let gesture = FilePressGesture(target: self, action: #selector(pressedFile(_:)))
@@ -95,7 +90,6 @@ final class NativeFileDragView: NSView, NSDraggingSource {
               let app, app.insetList else { return }
         app.startHandoff(file, from: self, event: event, gesture: gesture)
     }
-    #endif
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override var acceptsFirstResponder: Bool { false }

@@ -72,15 +72,11 @@ final class FileHandoff: NSObject, NSDraggingSource {
         let icon = NSImage(systemSymbolName: "doc.fill", accessibilityDescription: nil) ?? NSImage(size: .zero)
         item.setDraggingFrame(NSRect(x: point.x - 12, y: point.y - 12, width: 24, height: 24), contents: icon)
         let session: NSDraggingSession?
-        #if compiler(>=6.4)
         if #available(macOS 27, *), let gesture {
             session = view.beginDraggingSession(items: [item], gesture: gesture, source: self)
         } else {
             session = view.beginDraggingSession(with: [item], event: event, source: self)
         }
-        #else
-        session = view.beginDraggingSession(with: [item], event: event, source: self)
-        #endif
         guard let session else { finish(accepted: false); return }
         session.animatesToStartingPositionsOnCancelOrFail = false
         guard app?.handoff === self else { return }

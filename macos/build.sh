@@ -110,7 +110,7 @@ for arch in "${archs[@]}"; do
             -framework CoreGraphics -o "$stage/NativeTests"
         "$stage/NativeTests"
     fi
-    xcrun swiftc "${flags[@]}" -O -module-name JustNowApp \
+    xcrun swiftc "${flags[@]}" -O -module-name JustNowApp -import-objc-header macos/Sources/JustNow/AppKitCompatibility.h \
         macos/Sources/Shared/*.swift macos/Sources/Automation/*.swift macos/Sources/JustNow/*.swift \
         "$lib" "${frameworks[@]}" -Xlinker -dead_strip -o "$stage/JustNow-$arch"
     bins+=("$stage/JustNow-$arch")

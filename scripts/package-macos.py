@@ -22,7 +22,7 @@ SOURCES = (
     "scripts/package-macos.py", "crates/justnow-core/Cargo.toml", "crates/justnow-core/src/*.rs",
     "crates/justnow-core/include/JustNowCore.h", "crates/justnow-core/include/module.modulemap",
     "macos/.swift-format", "macos/README.md", "macos/Try.command", "macos/build.sh", "macos/Resources/Info.plist",
-    "macos/Resources/JustNow.icns", "macos/Sources/Shared/*.swift", "macos/Sources/JustNow/*.swift",
+    "macos/Resources/JustNow.icns", "macos/Sources/Shared/*.swift", "macos/Sources/JustNow/*.swift", "macos/Sources/JustNow/AppKitCompatibility.h",
     "macos/Sources/Automation/*.swift", "macos/Tests/*.swift", "macos/Tests/Fixture.plist",
     "macos/Tests/upload.html", "macos/scripts/*.sh", "macos/scripts/prepare-libraries.py",
     "macos/prebuilt/SHA256SUMS", "macos/prebuilt/arm64/libjustnow_core.a",
