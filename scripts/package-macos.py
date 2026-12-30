@@ -15,7 +15,8 @@ EXECUTABLE = (".sh", ".command", ".py")
 SOURCES = (
     "LICENSE", "licenses/README.md", "licenses/core-dependencies.txt", "licenses/Rust-licenses.html",
     "Cargo.toml", "Cargo.lock", "build.rs", ".gitattributes", ".gitignore", "README.md",
-    "src/*.rs", "assets/justnow.rc", "assets/justnow.ico", "assets/panel.png", "assets/reopen.png",
+    "src/*.rs", "assets/justnow.rc", "assets/justnow.ico", "assets/justnow.manifest",
+    "assets/panel.png", "assets/reopen.png",
     "docs/*.md", "scripts/check.sh", "scripts/build.sh", "scripts/smoke.ps1", "scripts/browser_test.py",
     "scripts/package-macos-app.sh", "scripts/package-windows.py", "scripts/test-windows-package.ps1",
     "scripts/README-Windows.txt", ".github/workflows/*.yml",

@@ -196,7 +196,92 @@ struct PortableTests {
             PanelGeometry.destination(for: d, screens: [screen, CGRect(x: 0, y: 0, width: 1500, height: 950)])
                 == screen, "Left screen")
         let frame = PanelGeometry.place(dialog: d, visible: screen, folded: false, button: nil, fileCount: 10)
-        require(screen.contains(frame) && !frame.intersects(d), "Dock on right")
+        require(screen.contains(frame) && frame.minX == d.maxX + 8, "Dock on right on the left display")
+        let visible = CGRect(x: 0, y: 0, width: 1512, height: 949)
+        let centered = CGRect(x: 322, y: 220, width: 868, height: 510)
+        let right = PanelGeometry.outsideList(dialog: centered, visible: visible, fileCount: 10)!
+        require(right.minX == centered.maxX + 8 && right.maxX == visible.maxX - 6 &&
+                right.maxY == centered.maxY, "Narrow the right column instead of covering the dialog")
+        let atRight = centered.offsetBy(dx: 285, dy: 0)
+        let left = PanelGeometry.outsideList(dialog: atRight, visible: visible, fileCount: 1)!
+        require(left.maxX == atRight.minX - 8 && visible.contains(left), "Left when the right side cannot fit")
+        for y: CGFloat in [24, 472] {
+            let wide = CGRect(x: 80, y: y, width: 1300, height: 440)
+            let outside = PanelGeometry.outsideList(dialog: wide, visible: visible, fileCount: 9)!
+            require(visible.contains(outside) && !outside.intersects(wide), "Use vertical space before covering files")
+        }
+        require(PanelGeometry.outsideList(dialog: visible, visible: visible, fileCount: 3) == nil,
+                "Do not mistake an overlapping frame for an outside placement")
+        func layout(_ dialog: CGRect, _ drop: Bool, _ rows: Bool = false,
+                    folded: Bool = false) -> PanelGeometry.Layout {
+            PanelGeometry.layout(dialog: dialog, visible: visible, folded: folded, button: nil,
+                                 fileCount: 10, needsDrop: drop, preferred: rows ? .rows : .icons)
+        }
+        require(layout(centered, false).frame == right && layout(centered, false).selection == .outside,
+                "Accessible controls keep the complete list outside")
+        let edge = layout(centered, true)
+        require(edge.selection == .icons && visible.contains(edge.frame), "Dock labels outside the chooser")
+        let legacy = PanelGeometry.layout(dialog: centered, visible: visible, folded: false,
+                                         button: nil, fileCount: 10, needsDrop: true, preferred: .outside)
+        require(legacy.frame == edge.frame && legacy.choices == [.icons, .rows],
+                "A previous outside preference must not force dragging")
+        require(edge.frame.intersection(centered).width == PanelGeometry.iconOverlap &&
+                edge.frame.minX + PanelGeometry.iconPressWidth < centered.maxX &&
+                edge.frame.minY >= centered.minY + 72 && edge.frame.maxY <= centered.maxY - 58,
+                "All icon presses reach the file area, away from buttons and toolbar")
+        let expanded = layout(centered, true, true)
+        require(expanded.selection == .rows && centered.contains(expanded.frame), "Full-row mode is reversible")
+        require(layout(atRight, false).frame.maxX == left.maxX && layout(atRight, false).selection == .outside,
+                "Direct selection remains available on the left")
+        require(layout(atRight, true).selection == .icons && layout(atRight, true, true).selection == .rows,
+                "Keep the selected click mode when the right margin disappears")
+        require(layout(visible, true).selection == .icons, "Still clickable on a maximized chooser")
+        var previousX: CGFloat?
+        for gap in stride(from: Int(visible.width - centered.width), through: 0, by: -1) {
+            let dialog = centered.offsetBy(dx: visible.maxX - centered.maxX - CGFloat(gap), dy: 0)
+            let docked = layout(dialog, true)
+            let frame = docked.frame
+            require(docked.selection == .icons && visible.contains(frame) &&
+                    frame.width >= PanelGeometry.minListWidth && frame.minX >= dialog.minX + 184 &&
+                    frame.minX + PanelGeometry.iconPressWidth < dialog.maxX &&
+                    frame.minY >= dialog.minY + 72 && frame.maxY <= dialog.maxY - 58,
+                    "Keep every icon in the file area throughout a horizontal move")
+            if let previousX {
+                require((0...1).contains(frame.minX - previousX), "No jump or side switch as the gap narrows")
+            }
+            previousX = frame.minX
+        }
+        for clipped in [CGRect(x: 1230, y: 60, width: 868, height: 500),
+                        CGRect(x: 10, y: 120, width: 600, height: 300)] {
+            let badge = layout(clipped, true)
+            require(badge.selection == .needsSpace && badge.choices.isEmpty && visible.contains(badge.frame),
+                    "An unusable file area shows a size hint instead of drag-only rows")
+        }
+        let maximized = layout(visible, false)
+        require(maximized.selection == .outside && maximized.frame.minY >= visible.minY + 72 &&
+                maximized.frame.maxY <= visible.maxY - 58,
+                "Keep controls clear even if there is no space outside")
+        for count in 0...10 {
+            for x: CGFloat in [-400, 10, 195, 322, 470, 595, 1210] {
+                let chooser = CGRect(x: x, y: 124.5, width: 868, height: 510)
+                for mode in PanelGeometry.SelectionArea.allCases {
+                    let view = PanelGeometry.layout(dialog: chooser, visible: visible, folded: false,
+                                                   button: nil, fileCount: count, needsDrop: true, preferred: mode)
+                    require(visible.contains(view.frame), "Moving a chooser must keep the panel on the same display")
+                    if view.choices.contains(mode) {
+                        require(view.selection == mode, "Honor preferred placement when it fits")
+                    }
+                    require(view.selection != .outside && !view.choices.contains(.outside),
+                            "A chooser without accessible controls never falls back to drag-only")
+                    if view.selection == .icons {
+                        require(chooser.contains(CGPoint(x: view.frame.minX + PanelGeometry.iconPressWidth,
+                                                         y: view.frame.midY)), "Icon column stays over chooser")
+                    }
+                }
+            }
+        }
+        require(layout(centered, true, true, folded: true).selection == .outside,
+                "Folding disables handoff")
         let narrow = CGRect(x: 0, y: 0, width: 780, height: 480)
         let full = PanelGeometry.place(dialog: narrow, visible: narrow, folded: true, button: nil, fileCount: 0)
         require(narrow.contains(full) && full.height == 32, "Reopen button on narrow display")

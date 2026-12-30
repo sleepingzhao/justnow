@@ -5,6 +5,7 @@ use windows_sys::Win32::{
     System::{DataExchange::*, Ole::CF_BITMAP},
 };
 
+#[derive(Clone)]
 pub struct Preview {
     pub id: u32,
     pub size: (u32, u32),
@@ -48,6 +49,25 @@ fn bitmap(window: HWND) -> Option<(Clipboard, HBITMAP, u32, u32)> {
 pub fn preview(window: HWND) -> Option<Preview> {
     let (_guard, bm, w, h) = bitmap(window)?;
     Some(thumbnail(bm, w, h))
+}
+
+pub fn preview_pixels(w: u32, h: u32, bytes: &[u8]) -> Preview {
+    let scale = (112.0 / w as f64).min(80.0 / h as f64).min(1.);
+    let tw = (w as f64 * scale).round().max(1.) as u32;
+    let th = (h as f64 * scale).round().max(1.) as u32;
+    let mut thumbnail = Vec::with_capacity((tw * th * 4) as usize);
+    for y in 0..th {
+        for x in 0..tw {
+            let i = (((y * h / th) * w + x * w / tw) * 4) as usize;
+            thumbnail.extend_from_slice(&bytes[i..i + 4]);
+        }
+    }
+    Preview {
+        id: 0,
+        size: (w, h),
+        thumbnail,
+        thumb_size: (tw, th),
+    }
 }
 
 fn thumbnail(bm: HBITMAP, w: u32, h: u32) -> Preview {
@@ -94,7 +114,7 @@ fn thumbnail(bm: HBITMAP, w: u32, h: u32) -> Preview {
     }
 }
 
-fn dib(w: i32, h: i32) -> BITMAPINFO {
+pub(crate) fn dib(w: i32, h: i32) -> BITMAPINFO {
     BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -110,9 +130,9 @@ fn dib(w: i32, h: i32) -> BITMAPINFO {
 }
 
 pub struct Pixels {
-    width: u32,
-    height: u32,
-    bytes: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    pub bytes: Vec<u8>,
 }
 
 pub fn capture(window: HWND, id: u32) -> Result<Pixels, &'static str> {
@@ -122,6 +142,35 @@ pub fn capture(window: HWND, id: u32) -> Result<Pixels, &'static str> {
     }
     read_pixels(bm, w, h)
 }
+pub(crate) fn history_bitmap() -> Option<crate::history::Payload> {
+    // Caller already owns the clipboard. Reject oversized bitmaps before allocation.
+    let mut info = BITMAP::default();
+    let bm = unsafe { GetClipboardData(CF_BITMAP as u32) };
+    if bm.is_null()
+        || unsafe {
+            GetObjectW(
+                bm,
+                size_of::<BITMAP>() as i32,
+                (&mut info as *mut BITMAP).cast(),
+            )
+        } == 0
+        || info.bmWidth <= 0
+        || info.bmHeight <= 0
+        || info.bmWidth as u64 * info.bmHeight as u64 > crate::history::MAX_PIXELS
+    {
+        return None;
+    }
+    let mut p = read_pixels(bm, info.bmWidth as u32, info.bmHeight as u32).ok()?;
+    for pixel in p.bytes.as_chunks_mut::<4>().0 {
+        pixel[3] = 255;
+    }
+    Some(crate::history::Payload::Image {
+        width: p.width,
+        height: p.height,
+        bgra: p.bytes.into(),
+    })
+}
+
 fn read_pixels(bm: HBITMAP, w: u32, h: u32) -> Result<Pixels, &'static str> {
     if u64::from(w) * u64::from(h) > justnow_core::MAX_PIXELS {
         return Err("图像超过 4000 万像素，请先另存");

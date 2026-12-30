@@ -3,125 +3,113 @@ import SwiftUI
 
 @MainActor
 struct SettingsView: View {
-    static let size = CGSize(width: 512, height: 462)
+    enum Page { case files, history }
+    static let size = CGSize(width: 490, height: 498)
     @ObservedObject var app: AppController
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(spacing: 0) {
+            Picker("设置", selection: $app.settingsPage) {
+                Text("文件选取").tag(Page.files)
+                Text("剪贴板历史").tag(Page.history)
+            }
+            .labelsHidden().pickerStyle(.segmented).padding(.top, 14)
+
+            Form {
+                switch app.settingsPage {
+                case .files:
+                    folders
+                    options
+                case .history:
+                    HistoryPreferences(history: app.history, app: app)
+                }
+            }
+            .formStyle(.grouped)
+            .toggleStyle(.switch)
+            .id(app.settingsPage)
+
+            Divider()
             HStack(spacing: 10) {
-                BrandMark(size: 56)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("JustNow").font(.system(size: 23, weight: .bold, design: .rounded))
-                    Text("打开文件时，自动显示最近使用的文件。")
-                        .font(.callout).foregroundColor(.secondary)
-                }
-                Spacer()
-            }
-            folders
-            Divider()
-            followRow
-            Divider()
-            HStack {
-                Toggle(
-                    "只填入路径，手动确认",
-                    isOn: Binding(
-                        get: { !app.automatic },
-                        set: { value in
-                            if value == app.automatic { app.toggleMode() }
-                        }))
-                Spacer()
-                if app.login == .requiresApproval {
-                    Button("批准登录项…", action: app.openLoginSettings)
-                } else {
-                    Toggle(
-                        "登录时启动", isOn: Binding(get: { app.login == .enabled }, set: { _ in app.toggleLogin() }))
-                }
-            }
-            Text(app.automatic ? "自动打开时，目标应用可能立即上传文件。" : "选中后由你确认打开。")
-                .font(.callout).foregroundColor(app.automatic ? .orange : .secondary).fixedSize(
-                    horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-            HStack {
                 if !app.settingsNotice.isEmpty {
-                    Text(app.settingsNotice).lineLimit(2).font(.caption).foregroundColor(.orange)
+                    Text(app.settingsNotice).lineLimit(2).font(.caption).foregroundStyle(.secondary)
                 }
-                Spacer(minLength: 6)
-                Button("试选文件…", action: app.showDemo)
+                Spacer(minLength: 4)
+                if app.settingsPage == .files { Button("试选文件…", action: app.showDemo) }
                 Button("完成") { app.settings?.close() }.keyboardShortcut(.defaultAction)
             }
+            .padding(.horizontal, 20).frame(height: 54)
         }
-        .padding(22).frame(width: Self.size.width, height: Self.size.height).tint(justNowTint)
+        .frame(width: Self.size.width, height: Self.size.height)
+        .background(Color(nsColor: .windowBackgroundColor))
     }
 
     private var folders: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        Section {
             HStack {
-                Label("来源文件夹", systemImage: "folder").font(.headline)
+                Text("来源文件夹")
                 Spacer()
-                Button {
-                    app.chooseFolders()
-                } label: {
-                    Label("添加文件夹…", systemImage: "plus")
-                }
+                Button("添加文件夹…") { app.chooseFolders() }
             }
-            Text("显示最近修改的 10 个文件，不含子文件夹。按住 ⌘ 可多选目录。")
-                .font(.callout).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
-            Group {
-                if app.folders.isEmpty {
-                    Text("尚未选择目录，也可以只用剪贴板图片")
-                        .font(.callout).foregroundColor(.secondary)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    ScrollView {
-                        VStack(spacing: 0) {
-                            ForEach(app.folders) { folder in
-                                HStack(spacing: 8) {
-                                    Image(systemName: "folder.fill").foregroundColor(justNowTint)
-                                    Text(verbatim: folder.name).lineLimit(1).truncationMode(.middle)
-                                    Spacer(minLength: 6)
-                                    if app.unavailable.contains(folder.id) {
-                                        Button("不可用，重新选择…") { app.chooseFolders(replacing: folder.id) }
-                                            .font(.caption).controlSize(.small)
-                                    }
-                                    Button {
-                                        app.removeFolder(folder.id)
-                                    } label: {
-                                        Image(systemName: "minus.circle").foregroundColor(.secondary).padding(3)
-                                    }.buttonStyle(.plain).help("移除来源，不删除文件")
-                                }.frame(height: 32).padding(.horizontal, 12)
-                            }
-                        }.padding(.vertical, 4)
+            if app.folders.isEmpty {
+                Text("还没有来源文件夹，仍可选取剪贴板图片。").foregroundStyle(.secondary)
+            } else {
+                ForEach(app.folders) { folder in
+                    HStack(spacing: 9) {
+                        Image(systemName: "folder.fill").foregroundStyle(Color.accentColor)
+                        Text(verbatim: folder.name).lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength: 6)
+                        if app.unavailable.contains(folder.id) {
+                            Button("不可用，重新选择…") { app.chooseFolders(replacing: folder.id) }
+                                .controlSize(.small)
+                        }
+                        removeButton("移除来源，不删除文件") { app.removeFolder(folder.id) }
                     }
                 }
-            }.frame(height: 106).background(Color(nsColor: .controlBackgroundColor))
-                .clipShape(RoundedRectangle(cornerRadius: 9))
-                .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.primary.opacity(0.1)))
+            }
+        } footer: {
+            Text("显示最近修改的 10 个文件，不含子文件夹。按住 ⌘ 可多选。")
         }
     }
 
-    private var followRow: some View {
-        HStack(spacing: 8) {
-            Label("自动跟随", systemImage: "macwindow").font(.headline)
-            if app.paused || !app.trusted {
-                Text(app.paused ? "已暂停" : "未授权").font(.callout).foregroundColor(.secondary)
-            }
-            Spacer()
-            Button("管理权限…") { app.showingPermissions = true }
-                .popover(isPresented: $app.showingPermissions, arrowEdge: .bottom) {
-                    permissionDetails
+    private var options: some View {
+        Section {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("自动跟随文件窗口")
+                    if app.paused || !app.trusted {
+                        Text(app.paused ? "已暂停" : "需要授权").font(.subheadline).foregroundStyle(.secondary)
+                    }
                 }
+                Spacer()
+                Button("管理权限…") { app.showingPermissions = true }
+                    .popover(isPresented: $app.showingPermissions, arrowEdge: .bottom) { permissionDetails }
+            }
+            Toggle(isOn: Binding(get: { !app.automatic }, set: { manual in
+                if manual == app.automatic { app.toggleMode() }
+            })) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("只填入路径，手动确认")
+                    Text(app.automatic ? "自动打开时，目标应用可能立即上传文件。" : "选中文件后，由你确认打开。")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+            if app.login == .requiresApproval {
+                LabeledContent("登录时启动") { Button("批准登录项…", action: app.openLoginSettings) }
+            } else {
+                Toggle("登录时启动", isOn: Binding(
+                    get: { app.login == .enabled }, set: { _ in app.toggleLogin() }))
+            }
         }
-        .lineLimit(1)
     }
 
     private var permissionDetails: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(app.trusted
                 ? (app.allApplicationsTrusted ? "已允许所有应用" : "已允许指定应用")
-                : "允许 JustNow 跟随文件窗口")
+                : "允许 JustNow 跟随文件窗口和粘贴")
                 .font(.headline)
             Text(AX.scopedOS
-                ? "只在已授权应用的原生打开框中自动弹出。点「选择应用…」添加，或在系统设置的「系统与 App 保护覆盖」中管理。"
+                ? "自动跟随和直接粘贴需要目标应用的控制权限。点「选择应用…」添加，或在系统设置的「系统与 App 保护覆盖」中管理。"
                 : "在「隐私与安全性」的「辅助功能」中允许 JustNow。")
                 .font(.callout).foregroundColor(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -141,5 +129,80 @@ struct SettingsView: View {
         }
         .lineLimit(nil)
         .padding(16).frame(width: 310)
+    }
+}
+
+private func removeButton(_ name: String, action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+        Image(systemName: "minus.circle").foregroundStyle(.secondary).padding(3)
+    }.buttonStyle(.plain).help(name).accessibilityLabel(name)
+}
+
+@MainActor
+private struct HistoryPreferences: View {
+    @ObservedObject var history: History
+    let app: AppController
+
+    var body: some View {
+        Section {
+            Toggle("记录新复制的文本、图片和文件", isOn: Binding(
+                get: { history.enabled }, set: { app.enableHistory($0) }))
+        } footer: {
+            Text("开启后会在后台读取剪贴板，可能包含敏感信息。最多 50 条，仅保存在本机内存中。退出或关闭记录会清空历史和收藏。")
+                .fixedSize(horizontal: false, vertical: true)
+        }
+
+        Section {
+            LabeledContent("打开历史记录") {
+                HStack(spacing: 6) {
+                    Text("⌃ Control  +  ⌥ Option  +").foregroundStyle(.secondary)
+                    Picker("快捷键字母", selection: Binding(
+                        get: { history.letter }, set: { app.configureHistoryKey($0) })) {
+                        ForEach(HistoryShortcut.letters, id: \.self) { Text($0) }
+                    }.labelsHidden().frame(width: 60)
+                }
+            }
+            if !history.hotKeyError.isEmpty { Text(history.hotKeyError).foregroundStyle(.orange) }
+            if !history.status.isEmpty { Text(history.status).foregroundStyle(.orange) }
+        } footer: {
+            Text("单击或回车粘贴到原应用。未获控制权限或焦点改变时，只复制。")
+        }.disabled(!history.enabled)
+
+        Section {
+            HStack {
+                Text("排除的应用")
+                Spacer()
+                Button("添加应用…", action: addExclusions)
+            }
+            ForEach(history.excluded.sorted(), id: \.self) { bundle in
+                HStack {
+                    Text(verbatim: bundle).lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    removeButton("取消排除") { history.exclude(bundle, false) }
+                }
+            }
+        }.disabled(!history.enabled)
+
+        if history.enabled {
+            HStack {
+                Button(history.paused ? "继续记录" : "暂停记录", action: app.pauseHistory)
+                Spacer()
+                Button("清空历史和收藏", action: app.clearHistory).disabled(history.entries.isEmpty)
+            }
+        }
+    }
+
+    private func addExclusions() {
+        guard let settings = app.settings else { return }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        panel.allowsMultipleSelection = true
+        panel.beginSheetModal(for: settings) { response in
+            guard response == .OK else { return }
+            for url in panel.urls {
+                if let id = Bundle(url: url)?.bundleIdentifier { history.exclude(id, true) }
+            }
+        }
     }
 }

@@ -7,6 +7,12 @@ mod clip;
 mod dialog;
 #[cfg(windows)]
 mod files;
+#[cfg(any(windows, test))]
+mod history;
+#[cfg(windows)]
+mod history_win;
+#[cfg(windows)]
+mod history_window;
 #[cfg(windows)]
 mod panel;
 #[cfg(windows)]

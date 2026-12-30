@@ -1,4 +1,4 @@
-use crate::{clip, dialog, files, panel, tray};
+use crate::{clip, dialog, files, history_win, history_window, panel, tray};
 use dialog::{Dialog, Place, Surface};
 use panel::{Canvas, Content, Hit};
 use std::{
@@ -15,7 +15,7 @@ use std::{
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
-    System::{Com::*, DataExchange::*, LibraryLoader::*},
+    System::{Com::*, LibraryLoader::*},
     UI::{
         Accessibility::*, Controls::WM_MOUSELEAVE, HiDpi::*, Input::KeyboardAndMouse::*, Shell::*,
         WindowsAndMessaging::*,
@@ -38,6 +38,7 @@ pub fn wide(v: &str) -> Vec<u16> {
 }
 
 enum Response {
+    Recent(u64, Vec<files::Entry>),
     Files(u64, Vec<files::Entry>),
     Saved(u64, std::io::Result<PathBuf>),
 }
@@ -59,6 +60,9 @@ struct App {
     receiver: mpsc::Receiver<Response>,
     taskbar: u32,
     tray_attempts: u8,
+    history: history_win::Recorder,
+    popup: history_window::Popup,
+    history_scan: u64,
 }
 
 fn wake(msg: u32) {
@@ -110,6 +114,9 @@ impl App {
                 ..Default::default()
             },
             tray_attempts: 0,
+            history: history_win::Recorder::load(),
+            popup: history_window::Popup::default(),
+            history_scan: 0,
             taskbar: unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) },
         }
     }
@@ -140,8 +147,8 @@ impl App {
         self.view.hover = None;
         self.view.busy = false;
         self.down = None;
+        self.history.sync(self.hwnd, false);
         unsafe {
-            RemoveClipboardFormatListener(self.hwnd);
             ShowWindow(self.hwnd, SW_HIDE);
         }
     }
@@ -163,6 +170,117 @@ impl App {
         // The native dialog, including its filename and current folder, is untouched.
         self.hide();
         self.check(true);
+    }
+
+    fn sync_recording(&mut self) {
+        if !self.history.sync(self.hwnd, self.panel_active()) && self.history.enabled {
+            self.history.paused = true;
+            alert("无法监听剪贴板，记录已暂停。请重新启用。");
+        }
+        self.view.past = self
+            .history
+            .history
+            .rows
+            .iter()
+            .filter_map(|entry| {
+                if let crate::history::Payload::Image {
+                    width,
+                    height,
+                    bgra,
+                } = &entry.value
+                {
+                    Some((
+                        entry.id,
+                        clip::preview_pixels(*width, *height, bgra),
+                        entry.when,
+                    ))
+                } else {
+                    None
+                }
+            })
+            .take(5)
+            .collect();
+        self.view.offset = 0;
+        self.down = None;
+        self.view.hover = None;
+        invalidate(self.hwnd);
+    }
+    fn history_action(&mut self, command: u32, origin: Option<history_window::Origin>) {
+        let r = &mut self.history;
+        if command != tray::ENABLE && !r.enabled {
+            return;
+        }
+        match command {
+            tray::ENABLE => {
+                if !r.enabled
+                    && unsafe {
+                        MessageBoxW(self.hwnd,
+                    wide("开启后会在后台读取新复制的文本、图片和单个文件，可能包含敏感信息。最多 50 条，仅保留在本机内存，退出或关闭记录后清空历史和收藏。是否开启？").as_ptr(),
+                    wide("JustNow · 剪贴板历史").as_ptr(),MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)
+                    } != IDYES
+                {
+                    return;
+                }
+                r.enabled = !r.enabled;
+                r.paused = false;
+                if !r.enabled {
+                    self.popup.close();
+                    r.history.rows.clear();
+                }
+                if !r.bind(self.hwnd, r.key) {
+                    alert("快捷键已被占用，请在托盘菜单中修改。");
+                }
+            }
+            tray::HISTORY => {
+                if self.popup.visible() {
+                    self.popup.close();
+                    return;
+                }
+                if !self.popup.open(r, origin) {
+                    alert("无法创建剪贴板历史窗口。");
+                    return;
+                }
+                let tx = self.sender.clone();
+                let source = self.source.clone();
+                self.history_scan += 1;
+                let id = self.history_scan;
+                std::thread::spawn(move || {
+                    let _ = tx.send(Response::Recent(id, files::scan(source.as_deref())));
+                    wake(DONE);
+                });
+                return;
+            }
+            tray::STOP_RECORD => r.paused = !r.paused,
+            tray::CLEAR => r.history.rows.clear(),
+            tray::EXCLUDE => {
+                if let Some(name) = history_win::choose_exclusion(self.hwnd)
+                    && !r.excluded.contains(&name)
+                {
+                    r.excluded.push(name);
+                }
+            }
+            n if n >= tray::ALLOW => {
+                let i = (n - tray::ALLOW) as usize;
+                if i < r.excluded.len() {
+                    r.excluded.remove(i);
+                }
+            }
+            n if (tray::SHORTCUT..tray::SHORTCUT + 26).contains(&n) => {
+                let key = (b'A' + (n - tray::SHORTCUT) as u8) as char;
+                if !r.bind(self.hwnd, key) {
+                    alert("快捷键已被占用，请换一个字母。");
+                }
+            }
+            _ => return,
+        }
+        r.reset();
+        if !r.save() {
+            alert("更改仅对本次运行有效，无法保存剪贴板偏好设置。");
+        }
+        if self.popup.visible() {
+            self.popup.refresh(r);
+        }
+        self.sync_recording();
     }
 
     fn check(&mut self, changed: bool) {
@@ -200,9 +318,7 @@ impl App {
                 }
                 if !self.folded.contains(&target) {
                     self.scan();
-                    unsafe {
-                        AddClipboardFormatListener(self.hwnd);
-                    }
+                    self.history.sync(self.hwnd, true);
                     self.view.image = clip::preview(self.hwnd);
                 }
             } else {
@@ -239,10 +355,7 @@ impl App {
         };
         if self.place != Some(place) {
             if let Surface::Panel(rows) = place.surface {
-                self.view.offset = self
-                    .view
-                    .offset
-                    .min(self.view.files.len().saturating_sub(rows));
+                self.view.offset = self.view.offset.min(self.view.count().saturating_sub(rows));
             }
             if self.place.is_none() {
                 // Only the floating panel casts a shadow. The button sits flush
@@ -274,6 +387,11 @@ impl App {
     fn received(&mut self) {
         while let Ok(response) = self.receiver.try_recv() {
             match response {
+                Response::Recent(id, entries) => {
+                    if id == self.history_scan && self.history.enabled {
+                        self.popup.set_files(entries, &self.history);
+                    }
+                }
                 Response::Files(id, entries) => {
                     self.view.scanning = false;
                     if !self.panel_active() {
@@ -327,7 +445,7 @@ impl App {
                 .view
                 .offset
                 .saturating_add_signed(delta)
-                .min(self.view.files.len().saturating_sub(rows));
+                .min(self.view.count().saturating_sub(rows));
             self.view.hover = None;
             invalidate(self.hwnd);
         }
@@ -337,6 +455,28 @@ impl App {
         match hit {
             Hit::Close => self.fold(true),
             Hit::Reopen => self.fold(false),
+            Hit::Past(id) => {
+                if let Some(crate::history::Payload::Image {
+                    width,
+                    height,
+                    bgra,
+                }) = self.history.history.get(id).map(|e| &e.value)
+                {
+                    let (width, height, bgra) = (*width, *height, bgra.clone());
+                    self.view.busy = true;
+                    let tx = self.sender.clone();
+                    let id = self.generation;
+                    std::thread::spawn(move || {
+                        let pixels = clip::Pixels {
+                            width,
+                            height,
+                            bytes: bgra.to_vec(),
+                        };
+                        let _ = tx.send(Response::Saved(id, pixels.save()));
+                        wake(DONE);
+                    });
+                }
+            }
             Hit::Image => {
                 if let Some(image) = &self.view.image {
                     match clip::capture(self.hwnd, image.id) {
@@ -453,7 +593,19 @@ impl App {
             CHECK => self.check(true),
             WM_TIMER if w == TRACK => self.check(false),
             WM_TIMER if w == TRAY_RETRY => self.register_tray(),
-            WM_CLIPBOARDUPDATE if self.panel_active() => {
+            WM_HOTKEY if w == history_win::HOTKEY as usize => {
+                self.history_action(tray::HISTORY, history_window::Origin::current())
+            }
+            WM_CLIPBOARDUPDATE => {
+                if self.history.record(self.hwnd) {
+                    self.sync_recording();
+                    if self.popup.visible() {
+                        self.popup.refresh(&self.history);
+                    }
+                }
+                if !self.panel_active() {
+                    return Some(0);
+                }
                 self.view.image = clip::preview(self.hwnd);
                 self.view.message = None;
                 invalidate(self.hwnd);
@@ -461,9 +613,17 @@ impl App {
             DONE => self.received(),
             DEMO => dialog::demo(),
             TRAY => {
+                // The tray menu temporarily activates our window.
+                let origin = if l as u32 == WM_RBUTTONUP && self.history.enabled {
+                    history_window::Origin::current()
+                } else {
+                    None
+                };
                 let action = match l as u32 {
                     WM_LBUTTONDBLCLK => tray::DEMO,
-                    WM_RBUTTONUP => tray::menu(self.hwnd, self.paused, self.view.confirm),
+                    WM_RBUTTONUP => {
+                        tray::menu(self.hwnd, self.paused, self.view.confirm, &self.history)
+                    }
                     _ => 0,
                 };
                 match action {
@@ -471,6 +631,7 @@ impl App {
                         PostMessageW(self.hwnd, WM_CLOSE, 0, 0);
                     },
                     tray::DEMO => dialog::demo(),
+                    n if n >= tray::ENABLE => self.history_action(n, origin),
                     tray::PAUSE => {
                         self.paused = !self.paused;
                         tray::icon(self.hwnd, NIM_MODIFY, self.paused);
@@ -530,6 +691,29 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         borrow.as_mut()?.handle(msg, w, l)
     });
     result.unwrap_or_else(|| unsafe { DefWindowProcW(hwnd, msg, w, l) })
+}
+
+pub(crate) fn history_message(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> bool {
+    APP.with(|slot| {
+        let Ok(mut borrow) = slot.try_borrow_mut() else {
+            return false;
+        };
+        let Some(app) = borrow.as_mut() else {
+            return false;
+        };
+        if app.popup.hwnd != hwnd || !app.history.enabled {
+            return false;
+        }
+        if msg == WM_DRAWITEM && l != 0 {
+            // WM_DRAWITEM provides the structure for the duration of this call.
+            app.popup.draw(&app.history, unsafe {
+                &*(l as *const windows_sys::Win32::UI::Controls::DRAWITEMSTRUCT)
+            });
+        } else if msg == WM_COMMAND && app.popup.command(&mut app.history, w) {
+            app.sync_recording();
+        }
+        true
+    })
 }
 
 pub(crate) fn alert(message: &str) {
@@ -623,6 +807,11 @@ pub fn run() {
         APP.with(|app| {
             if let Some(app) = app.borrow_mut().as_mut() {
                 app.register_tray();
+                if app.history.enabled {
+                    app.history.reset();
+                    app.history.bind(hwnd, app.history.key);
+                    app.sync_recording();
+                }
             }
         });
         std::thread::spawn(files::cleanup);
@@ -632,6 +821,13 @@ pub fn run() {
         }
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            if APP.with(|slot| {
+                slot.borrow_mut()
+                    .as_mut()
+                    .is_some_and(|a| a.popup.process(&msg, &mut a.history, hwnd))
+            }) {
+                continue;
+            }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
@@ -641,7 +837,9 @@ pub fn run() {
                 UnhookWinEvent(hook);
             }
         }
-        APP.with(|a| a.borrow_mut().take());
+        if let Some(mut app) = APP.with(|a| a.borrow_mut().take()) {
+            app.history.stop(hwnd);
+        }
         CoUninitialize();
     }
 }

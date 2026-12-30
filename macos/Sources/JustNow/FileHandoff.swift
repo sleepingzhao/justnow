@@ -1,10 +1,53 @@
 import AppKit
 
+/// A release is not an acknowledgement from the receiving file chooser.
+/// Only recover a stalled session after a grace period without a pressed button.
+struct HandoffProgress {
+    enum Phase { case requested, dragging, waitingForImage }
+    var phase = Phase.requested
+    private var released: TimeInterval?
+
+    mutating func expired(at now: TimeInterval, buttonDown: Bool) -> Bool {
+        if buttonDown {
+            released = nil
+            return false
+        }
+        guard let released else { self.released = now; return false }
+        return now - released >= (phase == .requested ? 2 : 5)
+    }
+}
+
+/// WindowServer can still report the source for a frame after enabling
+/// click-through. Let AppKit commit that change without taking any events
+/// (in particular a queued mouseUp) away from the original gesture.
+@MainActor
+enum HandoffTarget {
+    static func exposed(source: Int, destination: Int, hitTest: () -> Int) -> Bool {
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.025
+        while true {
+            let hit = hitTest()
+            if hit == destination { return true }
+            guard hit == source, ProcessInfo.processInfo.systemUptime < deadline else { return false }
+            _ = NSApp.nextEvent(matching: [], until: Date(timeIntervalSinceNow: 0.001),
+                                inMode: .eventTracking, dequeue: false)
+        }
+    }
+}
+
 /// A physical press on a visible file row offers a file URL to the chooser
 /// underneath it. AppKit owns the gesture, including cancellation and release.
 /// Never move the pointer, synthesize an event, or infer an Open action.
 @MainActor
 final class FileHandoff: NSObject, NSDraggingSource {
+    // A press is a selection, not a request to drag a second icon across
+    // the screen. Provide a real empty image so AppKit keeps the original
+    // hotspot without substituting a file preview while the button is down.
+    static let pressPreview = NSImage(size: NSSize(width: 24, height: 24), flipped: false) { rect in
+        NSColor.clear.setFill()
+        rect.fill(using: .copy)
+        return true
+    }
+
     private enum Destination {
         case host(DialogTarget)
         case trial(NSOpenPanel)
@@ -14,7 +57,7 @@ final class FileHandoff: NSObject, NSDraggingSource {
     private let destination: Destination
     private let number: Int
     private let bounds: CGRect
-    private var began = false
+    private var progress = HandoffProgress()
     private var image: ClipboardFile?
 
     init?(app: AppController, panel: NSPanel, event: NSEvent) {
@@ -61,29 +104,45 @@ final class FileHandoff: NSObject, NSDraggingSource {
         }
     }
 
-    func begin(_ source: NativeFileSource, in view: NSView, event: NSEvent, gesture: NSGestureRecognizer?) {
-        guard current, let app else { finish(accepted: false); return }
+    func begin(_ source: NativeFileSource, in view: NativeFileDragView, event: NSEvent, gesture: NSGestureRecognizer?) {
+        guard current, let app, let panel = app.panel, view.window === panel
+        else { finish(accepted: false); return }
         let writer: NSPasteboardItem?
         switch source {
         case .file(let file):
             writer = OriginalFileDrag.writer(for: file)
+        case .pastImage(let id):
+            guard let data = app.history.image(id) else { finish(accepted: false); return }
+            image = app.clipboardImages.prepare(data)
+            writer = image?.writer()
         case .clipboard:
             // Read only after the row, press, permission and target have all
             // been checked. Never replay the press after encoding finishes.
-            guard let data = try? ClipboardImage.read() else {
-                finish(accepted: false, message: ClipboardImage.Failure.empty.rawValue)
+            do {
+                image = app.clipboardImages.prepare(try ClipboardImage.Request())
+            } catch {
+                finish(accepted: false, message: (error as? ClipboardImage.Failure)?.rawValue ?? "无法读取图片")
                 return
             }
             guard current else { finish(accepted: false); return }
-            image = app.clipboardImages.prepare(data)
             writer = image?.writer()
         }
         guard let writer else { finish(accepted: false); return }
         let item = NSDraggingItem(pasteboardWriter: writer)
         let point = view.convert(event.locationInWindow, from: nil)
-        let icon = NSImage(systemSymbolName: image == nil ? "doc.fill" : "photo.fill",
-                           accessibilityDescription: nil) ?? NSImage(size: .zero)
-        item.setDraggingFrame(NSRect(x: point.x - 12, y: point.y - 12, width: 24, height: 24), contents: icon)
+        item.setDraggingFrame(NSRect(x: point.x - 12, y: point.y - 12, width: 24, height: 24),
+                              contents: Self.pressPreview)
+        // Keep the source ordered for the release. Confirm the original
+        // chooser at the press and at the current pointer before offering it a file.
+        let pressed = panel.convertPoint(toScreen: event.locationInWindow)
+        panel.ignoresMouseEvents = true
+        let exposed = HandoffTarget.exposed(source: panel.windowNumber, destination: number) {
+            NSWindow.windowNumber(at: pressed, belowWindowWithWindowNumber: 0)
+        }
+        guard exposed, current, app.panel === panel, panel.isVisible, view.window === panel,
+              view.source == source, gesture == nil || gesture?.state == .began,
+              NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0) == number
+        else { finish(accepted: false, message: SelectionOutcome.changed.message); return }
         let session: NSDraggingSession?
         if #available(macOS 27, *), let gesture {
             session = view.beginDraggingSession(items: [item], gesture: gesture, source: self)
@@ -93,20 +152,12 @@ final class FileHandoff: NSObject, NSDraggingSource {
         guard let session else { finish(accepted: false); return }
         session.animatesToStartingPositionsOnCancelOrFail = false
         guard app.handoff === self else { return }
-        // The start is asynchronous. Recover only if AppKit never started;
-        // a released button does not mean the system has finished the drop.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-            guard let self, !self.began else { return }
-            self.finish(accepted: false)
-        }
+        panel.alphaValue = 0
     }
 
     func draggingSession(_ session: NSDraggingSession, willBeginAt point: NSPoint) {
         guard current, let panel = app?.panel else { return }
-        began = true
-        // Keep the source window ordered throughout the gesture. Removing
-        // it before AppKit starts tracking can lose the original release.
-        panel.ignoresMouseEvents = true
+        progress.phase = .dragging
         panel.alphaValue = 0
         if case .host(let target) = destination { AX.trace(target.pid, "handoff.started") }
     }
@@ -122,7 +173,21 @@ final class FileHandoff: NSObject, NSDraggingSource {
     }
 
     func draggingSession(_ session: NSDraggingSession, endedAt point: NSPoint, operation: NSDragOperation) {
-        finish(accepted: !operation.isEmpty && bounds.contains(point))
+        let accepted = !operation.isEmpty && bounds.contains(point)
+        if accepted, let image, image.completed == nil {
+            // Some destinations acknowledge the URL before its provider
+            // finishes. Resolve this very press, without starting another drag.
+            progress.phase = .waitingForImage
+            image.onReady { [weak self] _ in self?.finish(accepted: true) }
+        } else {
+            finish(accepted: accepted)
+        }
+    }
+
+    func checkProgress() {
+        guard progress.expired(at: ProcessInfo.processInfo.systemUptime,
+                               buttonDown: NSEvent.pressedMouseButtons & 1 != 0) else { return }
+        finish(accepted: false, message: "未收到文件框确认，请核对已选文件")
     }
 
     private func finish(accepted: Bool, message: String? = nil) {
@@ -134,7 +199,7 @@ final class FileHandoff: NSObject, NSDraggingSource {
             case .failure(let error):
                 failure = (error as? ClipboardImage.Failure)?.rawValue ?? "无法生成图片"
             case nil:
-                failure = "图片正在准备，请稍后再点一次"
+                failure = failure ?? "图片正在准备，请稍后再点一次"
             case .success:
                 break
             }
@@ -162,12 +227,13 @@ extension AppController {
         // A fresh press at the same point can be counted as a double or
         // triple click even after the previous attempt failed. Only an
         // in-flight operation, not AppKit's click count, blocks a retry.
-        guard insetList, !busy, !folded, !standalone,
+        guard usesHandoff, !busy, !folded, !standalone,
             let panel, panel.isVisible, view.window === panel, event.window === panel,
             event.type == .leftMouseDown,
             event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
             view.source == source, view.enabled, panel.handoffRow(at: event.locationInWindow) === view
         else { return }
+        clearIconHint()
         if case .file(let file) = source {
             guard files.contains(where: { $0.url == file }), Selection.usable(file)
             else { notice = SelectionOutcome.unavailable.message; return }

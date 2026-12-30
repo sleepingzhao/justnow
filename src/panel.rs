@@ -16,12 +16,29 @@ use windows::{
     core::{Result, w},
 };
 use windows_numerics::Vector2;
-const INK: u32 = 0x192933;
-const MUTED: u32 = 0x657782;
-const TEAL: u32 = 0x00796c;
-const LINE: u32 = 0xe6ebee;
+
+pub(crate) const INK: u32 = 0x202124;
+pub(crate) const MUTED: u32 = 0x61656d;
+pub(crate) const SELECTED: u32 = 0xe4effc;
+const ACCENT: u32 = 0x1264ad;
+const BRAND: u32 = 0x00796c;
+const LINE: u32 = 0xe4e5e8;
 const WHITE: u32 = 0xffffff;
-const SOFT: u32 = 0xe9f8f4;
+const SOFT: u32 = 0xf4f5f7;
+const HOVER: u32 = 0xeef4fb;
+
+// Segoe MDL2 Assets, shared by the companion and the history list.
+// Use the extension only. Painting should never open the file.
+pub(crate) fn file_glyph(ext: &str) -> &'static str {
+    match ext {
+        "pdf" => "\u{ea90}",
+        "png" | "jpg" | "jpeg" | "heic" | "webp" | "gif" | "svg" | "bmp" | "tiff" => "\u{e8b9}",
+        "mp4" | "mov" | "avi" | "mkv" => "\u{e714}",
+        "mp3" | "m4a" | "wav" | "flac" => "\u{e90b}",
+        _ => "\u{e8a5}",
+    }
+}
+
 const TOP: i32 = 142;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -30,6 +47,7 @@ pub enum Hit {
     Reopen,
     Refresh,
     Image,
+    Past(u64),
     File(usize),
     Prev,
     Next,
@@ -40,6 +58,7 @@ pub enum Hit {
 pub struct Content {
     pub files: Vec<Entry>,
     pub image: Option<Preview>,
+    pub past: Vec<(u64, Preview, std::time::Instant)>,
     pub hover: Option<Hit>,
     pub offset: usize,
     pub confirm: bool,
@@ -49,6 +68,9 @@ pub struct Content {
 }
 
 impl Content {
+    pub fn count(&self) -> usize {
+        self.files.len() + self.past.len()
+    }
     pub fn hit(&self, x: i32, y: i32, p: Place) -> Hit {
         if !(0..p.w).contains(&x) || !(0..p.h).contains(&y) {
             return Hit::None;
@@ -64,16 +86,18 @@ impl Content {
             (14..=321, 53..=108) if self.image.is_some() && !self.busy => Hit::Image,
             (9..=326, TOP..) if y < TOP + ROW * rows as i32 => {
                 let k = (y - TOP) as usize / ROW as usize + self.offset;
-                if k < self.files.len() && !self.busy {
-                    Hit::File(k)
+                if self.busy {
+                    Hit::None
+                } else if let Some((id, _, _)) = self.past.get(k) {
+                    Hit::Past(*id)
+                } else if k < self.count() {
+                    Hit::File(k - self.past.len())
                 } else {
                     Hit::None
                 }
             }
             (256..=288, _) if y >= TOP + ROW * rows as i32 && self.offset > 0 => Hit::Prev,
-            (290..=325, _)
-                if y >= TOP + ROW * rows as i32 && self.offset + rows < self.files.len() =>
-            {
+            (290..=325, _) if y >= TOP + ROW * rows as i32 && self.offset + rows < self.count() => {
                 Hit::Next
             }
             _ => Hit::None,
@@ -129,19 +153,19 @@ impl Canvas {
             let brush = target.CreateSolidColorBrush(&rgb(INK), None)?;
             let writer: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let mut fonts = vec![];
-            // Brand, file name, metadata, emphasis, type label, actions, age, empty state, reopen.
+            // Brand, file name, metadata, emphasis, file icon, actions, age, empty state, reopen.
             for (size, bold, align) in [
-                (18., true, 0),
-                (14., true, 0),
+                (15., true, 0),
+                (14., false, 0),
                 (12., false, 0),
                 (12., true, 0),
-                (10.5, true, 2),
+                (21., false, 2),
                 (15., false, 2),
                 (12., false, 1),
                 (13., false, 2),
                 (13.5, true, 0),
             ] {
-                let family = if fonts.len() == 5 {
+                let family = if matches!(fonts.len(), 4 | 5) {
                     w!("Segoe MDL2 Assets")
                 } else if matches!(fonts.len(), 1 | 2 | 3 | 6 | 7) {
                     w!("Microsoft YaHei UI")
@@ -225,13 +249,13 @@ impl Canvas {
             );
         }
     }
-    fn image(&self, preview: &Preview) -> Result<()> {
+    fn image(&self, preview: &Preview, x: f32, y: f32) -> Result<()> {
         let (w, h) = preview.thumb_size;
         if preview.thumbnail.is_empty() {
-            self.text("\u{eb9f}", rect(22., 60., 54., 42.), 5, TEAL);
+            self.text("\u{eb9f}", rect(x - 27., y - 21., 54., 42.), 5, ACCENT);
             return Ok(());
         }
-        let scale = (52. / w as f32).min(36. / h as f32);
+        let scale = (40. / w as f32).min(34. / h as f32);
         let width = w as f32 * scale;
         let height = h as f32 * scale;
         unsafe {
@@ -253,7 +277,7 @@ impl Canvas {
             )?;
             self.target.DrawBitmap(
                 &bmp,
-                Some(&rect(49. - width / 2., 81. - height / 2., width, height)),
+                Some(&rect(x - width / 2., y - height / 2., width, height)),
                 1.,
                 D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
                 None,
@@ -267,11 +291,8 @@ impl Canvas {
         let width = p.w as f32 * scale;
         let height = p.h as f32 * scale;
         let mid = height / 2.;
-        let (bg, border, ink) = if over {
-            (TEAL, 0x005d52, WHITE)
-        } else {
-            (SOFT, 0x6daea3, 0x00695e)
-        };
+        let bg = if over { SELECTED } else { WHITE };
+        let border = if over { ACCENT } else { 0xced0d5 };
         unsafe {
             self.target.BeginDraw();
             self.target.Clear(Some(&rgb(bg)));
@@ -283,17 +304,13 @@ impl Canvas {
                 None,
             );
         }
-        self.fill(
-            rect(9., mid - 8., 16., 16.),
-            4.,
-            if over { WHITE } else { TEAL },
-        );
-        let arrow = if over { TEAL } else { WHITE };
+        self.fill(rect(9., mid - 8., 16., 16.), 4., BRAND);
+        let arrow = WHITE;
         self.line((13.5, mid + 1.5), (15.5, mid + 3.5), 1.6, arrow);
         self.line((15., mid + 3.5), (20.5, mid - 3.5), 1.6, arrow);
         self.line((15.5, mid - 3.), (21., mid - 3.), 1.6, arrow);
         self.line((20., mid - 3.5), (20., mid + 2.), 1.6, arrow);
-        self.text("JustNow", rect(31., 0., width - 32., height), 8, ink);
+        self.text("JustNow", rect(31., 0., width - 32., height), 8, INK);
         unsafe { self.target.EndDraw(None, None) }
     }
 
@@ -307,105 +324,118 @@ impl Canvas {
             self.target.BeginDraw();
             self.target.Clear(Some(&rgb(WHITE)));
         }
-        self.fill(rect(16., 13., 26., 26.), 7., TEAL);
+        self.fill(rect(17., 15., 22., 22.), 6., BRAND);
         for (a, b) in [
-            ((23., 30.), (26., 33.)),
-            ((25., 33.), (35., 21.)),
-            ((27., 21.), (36., 21.)),
-            ((35., 20.), (35., 29.)),
+            ((22., 28.), (24., 30.)),
+            ((23., 30.), (32., 21.)),
+            ((25., 21.), (33., 21.)),
+            ((32., 20.), (32., 27.)),
         ] {
-            self.line(a, b, 2.2, WHITE);
+            self.line(a, b, 1.9, WHITE);
         }
-        self.text("JustNow", rect(51., 7., 145., 36.), 0, INK);
+        self.text("JustNow", rect(47., 7., 145., 36.), 0, INK);
         for (which, x, s) in [
             (Hit::Refresh, 257., "\u{e72c}"),
             (Hit::Close, 292., "\u{e711}"),
         ] {
             if over == which {
-                self.fill(rect(x, 11., 30., 30.), 7., 0xf1f4f6);
+                self.fill(rect(x, 11., 30., 30.), 7., SOFT);
             }
             self.text(
                 s,
                 rect(x, 11., 30., 30.),
                 5,
-                if over == which { TEAL } else { MUTED },
+                if over == which { INK } else { MUTED },
             );
         }
         if let Some(image) = view.image.as_ref() {
             self.fill(
                 rect(14., 53., 308., 56.),
                 10.,
-                if over == Hit::Image { 0xd5f2ea } else { SOFT },
+                if over == Hit::Image { SELECTED } else { SOFT },
             );
-            let _ = self.image(image);
+            let _ = self.image(image, 39., 81.);
             self.text(
                 if view.busy {
                     "正在生成图片…"
                 } else {
                     "剪贴板图片"
                 },
-                rect(85., 59., 170., 22.),
+                rect(69., 59., 188., 22.),
                 1,
-                TEAL,
+                INK,
             );
             self.text(
                 &format!("{} × {}  ·  PNG", image.size.0, image.size.1),
-                rect(85., 81., 172., 20.),
+                rect(69., 81., 185., 20.),
                 2,
-                0x44766b,
+                MUTED,
             );
-            self.text("\u{e72a}", rect(282., 63., 32., 36.), 5, TEAL);
+            self.text("\u{e72a}", rect(282., 63., 32., 36.), 5, ACCENT);
         } else {
-            self.fill(rect(14., 53., 308., 56.), 10., 0xf3f6f8);
-            self.text("\u{e77f}", rect(19., 60., 40., 42.), 5, MUTED);
-            self.text("剪贴板暂无图片", rect(63., 59., 230., 22.), 1, INK);
+            self.fill(rect(14., 53., 308., 56.), 10., SOFT);
+            self.text("\u{e77f}", rect(19., 60., 40., 42.), 4, MUTED);
+            self.text("剪贴板暂无图片", rect(69., 59., 230., 22.), 1, INK);
             self.text(
                 "截图或复制图片后，可在这里选取",
-                rect(63., 80., 250., 20.),
+                rect(69., 80., 250., 20.),
                 2,
                 MUTED,
             );
         }
-        self.text("最近文件", rect(18., 115., 90., 26.), 3, MUTED);
         self.text(
-            &format!("{} 项", view.files.len()),
+            if view.past.is_empty() {
+                "最近文件"
+            } else {
+                "最近使用"
+            },
+            rect(18., 115., 180., 26.),
+            3,
+            MUTED,
+        );
+        self.text(
+            &format!("{} 项", view.count()),
             rect(230., 115., 87., 26.),
             6,
             MUTED,
         );
 
-        for (index, file) in view.files.iter().enumerate().skip(view.offset).take(rows) {
-            let top = (TOP + (index - view.offset) as i32 * ROW) as f32;
+        for idx in view.offset..(view.offset + rows).min(view.count()) {
+            let top = (TOP + (idx - view.offset) as i32 * ROW) as f32;
+            if let Some((id, image, when)) = view.past.get(idx) {
+                if over == Hit::Past(*id) {
+                    self.fill(rect(9., top, 318., 46.), 8., HOVER);
+                }
+                let _ = self.image(image, 39., top + 23.);
+                self.text(
+                    &format!("图片  {} × {}", image.size.0, image.size.1),
+                    rect(69., top + 3., 230., 21.),
+                    1,
+                    INK,
+                );
+                self.text("剪贴板历史", rect(69., top + 23., 133., 19.), 2, MUTED);
+                self.text(
+                    &age(when.elapsed()),
+                    rect(207., top + 23., 105., 19.),
+                    6,
+                    MUTED,
+                );
+                continue;
+            }
+            let index = idx - view.past.len();
+            let file = &view.files[index];
             let active = over == Hit::File(index);
             if active {
-                self.fill(rect(9., top, 318., 46.), 8., 0xf0f8f7)
+                self.fill(rect(9., top, 318., 46.), 8., HOVER)
             }
-            let ext = file.ext();
-            let (color, tint) = match ext.as_str() {
-                "xlsx" | "xls" | "csv" | "tsv" => (0x087959, 0xe3f5ef),
-                "pdf" | "ppt" | "pptx" => (0xc04131, 0xffebe7),
-                "png" | "jpg" | "jpeg" | "heic" | "webp" | "gif" | "svg" => (0x7451bb, 0xf0eafd),
-                "zip" | "7z" | "rar" | "tar" | "gz" => (0x9d600a, 0xfff1db),
-                "doc" | "docx" | "md" | "txt" => (0x245fbe, 0xe8f0ff),
-                _ => (0x486073, 0xeaf0f4),
-            };
-            let label = match ext.as_str() {
-                "docx" => "DOC".to_string(),
-                "xlsx" => "XLS".to_string(),
-                "pptx" => "PPT".to_string(),
-                "jpeg" => "JPG".to_string(),
-                "" => "FILE".to_string(),
-                _ => ext.chars().take(4).collect::<String>().to_ascii_uppercase(),
-            };
-            self.fill(rect(17., top + 6., 36., 34.), 8., tint);
-            self.text(&label, rect(18., top + 6., 34., 34.), 4, color);
             self.text(
-                &file.name(),
-                rect(63., top + 3., 248., 21.),
-                1,
-                if active { TEAL } else { INK },
+                file_glyph(&file.ext()),
+                rect(19., top, 40., 46.),
+                4,
+                if active { ACCENT } else { MUTED },
             );
-            self.text(&file.origin, rect(63., top + 23., 140., 19.), 2, MUTED);
+            self.text(&file.name(), rect(69., top + 3., 243., 21.), 1, INK);
+            self.text(&file.origin, rect(69., top + 23., 132., 19.), 2, MUTED);
             self.text(
                 &age(file.modified.elapsed().unwrap_or_default()),
                 rect(207., top + 23., 105., 19.),
@@ -413,7 +443,7 @@ impl Canvas {
                 MUTED,
             );
         }
-        if view.files.is_empty() {
+        if view.count() == 0 {
             let y = TOP as f32 + rows as f32 * ROW as f32 / 2. - 18.;
             self.text(
                 if view.scanning {
@@ -427,7 +457,7 @@ impl Canvas {
             );
         }
         self.line((15., bottom - 36.5), (321., bottom - 36.5), 1., LINE);
-        let scrollable = view.files.len() > rows;
+        let scrollable = view.count() > rows;
         let note = match (view.message, over) {
             (Some(m), _) => m.into(),
             (_, Hit::File(idx)) if idx < view.files.len() => {
@@ -442,23 +472,27 @@ impl Canvas {
             &note,
             rect(18., bottom - 34., if scrollable { 232. } else { 300. }, 30.),
             2,
-            if view.message.is_some() { TEAL } else { MUTED },
+            if view.message.is_some() {
+                ACCENT
+            } else {
+                MUTED
+            },
         );
         if scrollable {
             for (x, g, enable) in [
                 (256., "\u{e70e}", view.offset > 0),
-                (290., "\u{e70d}", view.offset + rows < view.files.len()),
+                (290., "\u{e70d}", view.offset + rows < view.count()),
             ] {
                 self.text(
                     g,
                     rect(x, bottom - 35., 30., 32.),
                     5,
-                    if enable { TEAL } else { LINE },
+                    if enable { ACCENT } else { LINE },
                 );
             }
         }
         unsafe {
-            self.brush.SetColor(&rgb(0xd5dfe3));
+            self.brush.SetColor(&rgb(0xd0d2d7));
             self.target
                 .DrawRectangle(&rect(0.5, 0.5, 335., bottom - 1.), &self.brush, 1., None);
             self.target.EndDraw(None, None)
@@ -504,6 +538,14 @@ mod tests {
                 modified: std::time::SystemTime::now(),
             });
         }
+        view.past.push((
+            73,
+            crate::clip::preview_pixels(1, 1, &[1, 2, 3, 255]),
+            std::time::Instant::now(),
+        ));
+        assert_eq!(view.hit(150, 243, place), Hit::Past(73));
+        assert_eq!(view.hit(150, 313, place), Hit::File(0));
+        view.past.clear();
         assert_eq!(view.hit(150, 243, place), Hit::File(0));
         view.offset = 2;
         assert_eq!(view.hit(150, 243, place), Hit::File(2));

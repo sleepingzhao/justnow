@@ -3,6 +3,7 @@ use std::{env, fs, path::PathBuf, process::Command};
 fn main() {
     println!("cargo:rerun-if-changed=assets/justnow.rc");
     println!("cargo:rerun-if-changed=assets/justnow.ico");
+    println!("cargo:rerun-if-changed=assets/justnow.manifest");
     let target = env::var("TARGET").unwrap();
     if !target.contains("windows") {
         return;
@@ -19,15 +20,16 @@ fn main() {
     assert!(parts.iter().all(|part| part.parse::<u16>().is_ok()));
     let script = out.join("justnow.rc");
     let template = include_str!("assets/justnow.rc");
-    let icon = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/justnow.ico");
+    let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets");
     // rc.exe and windres resolve resources differently for a script in OUT_DIR.
-    let icon = icon.to_string_lossy().replace('\\', "/");
+    let resource_path = |name: &str| assets.join(name).to_string_lossy().replace('\\', "/");
     fs::write(
         &script,
         template
             .replace("@VERSION_TUPLE@", &parts.join(","))
             .replace("@VERSION@", version)
-            .replace("@ICON@", &icon),
+            .replace("@ICON@", &resource_path("justnow.ico"))
+            .replace("@MANIFEST@", &resource_path("justnow.manifest")),
     )
     .expect("write Windows resource script");
     let (mut command, resource) = if target.ends_with("msvc") {

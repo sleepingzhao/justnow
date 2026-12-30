@@ -14,6 +14,10 @@ enum JustNow {
                 (AX.trusted ? "accessibility: selected applications granted" : "accessibility: not granted"))
             return
         }
+        if CommandLine.arguments.dropFirst().elementsEqual(["--check-paste-target"]) {
+            print("paste target: " + PasteTarget.diagnostic())
+            return
+        }
         let app = NSApplication.shared
         if CommandLine.arguments.dropFirst().elementsEqual(["--self-test"]) {
             // No foreground activation, AX requests, pasteboard, user preferences or login items.
@@ -57,6 +61,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     @Published var notice = ""
     @Published var settingsNotice = ""
     @Published var showingPermissions = false
+    @Published var settingsPage = SettingsView.Page.files
     @Published var scanning = false
     @Published var busy = false
     @Published var trusted = false
@@ -65,10 +70,25 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     @Published var automatic: Bool
     @Published var folded = false
     @Published var standalone = false
-    @Published var insetList = false
+    @Published var selectionArea = PanelGeometry.SelectionArea.outside
+    @Published var listChoices: [PanelGeometry.SelectionArea] = []
+    @Published private(set) var iconHint: NativeFileSource?
+    private var dismissIconHint: Task<Void, Never>?
+    private(set) var preferredArea: PanelGeometry.SelectionArea
+    private let layoutDefaults: UserDefaults?
+    var canMoveList: Bool { listChoices.count > 1 }
+    var usesHandoff: Bool { selectionArea == .icons || selectionArea == .rows }
     var handoff: FileHandoff?
     @Published var login: SMAppService.Status
+    let history: History
+    let historyShortcut = HistoryShortcut()
+    var historyWindow: HistoryPanel?
+    var historyFocus: Task<Void, Never>?
     init(isolated: Bool = false) {
+        history = History(isolated: isolated)
+        layoutDefaults = isolated ? nil : .standard
+        preferredArea = layoutDefaults?.string(forKey: "dropListPosition") == PanelGeometry.SelectionArea.rows.rawValue
+            ? .rows : .icons
         folders = isolated ? [] : FolderGrant.read()
         // Match Windows: a fresh install starts in direct selection mode.
         // Preserve any explicit choice; isolated self-tests never submit.
@@ -76,6 +96,33 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
                                  || UserDefaults.standard.bool(forKey: "automaticSelection"))
         login = isolated ? .notRegistered : SMAppService.mainApp.status
         super.init()
+    }
+
+    func switchListPosition(to area: PanelGeometry.SelectionArea) {
+        guard canMoveList, listChoices.contains(area), !busy, !folded, !standalone else { return }
+        clearIconHint()
+        preferredArea = area
+        layoutDefaults?.set(area.rawValue, forKey: "dropListPosition")
+        notice = ""
+        positionPanel()
+    }
+
+    // Keep feedback on the clicked row, even if the list is reordered.
+    func showIconHint(for source: NativeFileSource) {
+        guard selectionArea == .icons, !busy, !folded, !standalone else { return }
+        dismissIconHint?.cancel()
+        iconHint = source
+        dismissIconHint = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            guard !Task.isCancelled else { return }
+            self?.iconHint = nil
+        }
+    }
+
+    func clearIconHint() {
+        dismissIconHint?.cancel()
+        dismissIconHint = nil
+        if iconHint != nil { iconHint = nil }
     }
 
     let axWorker = DispatchQueue(label: "app.justnow.accessibility", qos: .userInitiated)
@@ -98,6 +145,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installMenu()
+        if history.enabled { configureHistoryKey(history.letter); history.poll() }
         clipboardImages.startCleanup()
         let center = NSWorkspace.shared.notificationCenter
         for event in [
@@ -119,6 +167,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        cancelHistoryFocus()
+        historyShortcut.stop()
+        historyWindow?.dismiss()
         timer?.invalidate()
         operation?.cancel()
         NSWorkspace.shared.notificationCenter.removeObserver(self)
@@ -154,6 +205,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
             menu.addItem(item)
         }
         add(standalone ? "关闭最近文件" : "显示最近文件", #selector(showRecent))
+        if history.enabled {
+            add("剪贴板历史   " + history.shortcut, #selector(showHistory))
+            add(history.paused ? "继续记录剪贴板" : "暂停记录剪贴板", #selector(pauseHistory))
+            add("清空历史和收藏", #selector(clearHistory))
+        }
         add("试选文件…", #selector(showDemo))
         add("设置与权限…", #selector(showSettings), key: ",")
         menu.addItem(.separator())
@@ -200,7 +256,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
         if AX.scopedOS {
             guard let settings else { return }
             let picker = NSOpenPanel()
-            picker.title = "选择要允许 JustNow 跟随的应用"
+            picker.title = "选择允许 JustNow 跟随窗口和粘贴的应用"
             picker.prompt = "请求此 App 的权限"
             picker.canChooseDirectories = false
             picker.canChooseFiles = true
@@ -298,6 +354,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWi
     }
 
     @objc func showSettings() {
+        cancelHistoryFocus()
         dismissDemo()
         detach()
         updatePermissions()

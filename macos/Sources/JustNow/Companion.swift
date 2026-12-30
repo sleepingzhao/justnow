@@ -12,7 +12,7 @@ final class CompanionPanel: NSPanel {
         guard let contentView, let parent = contentView.superview else { return nil }
         contentView.layoutSubtreeIfNeeded()
         guard let row = contentView.hitTest(parent.convert(windowPoint, from: nil)) as? NativeFileDragView,
-              row.window === self, row.enabled, row.app?.insetList == true,
+              row.window === self, row.enabled, row.acceptsHandoff(at: windowPoint),
               !row.isHiddenOrHasHiddenAncestor,
               row.visibleRect.contains(row.convert(windowPoint, from: nil))
         else { return nil }
@@ -60,13 +60,19 @@ extension AppController {
     }
 
     @objc func frontChanged(_ notification: Notification) {
+        cancelHistoryFocus()
+        if historyWindow?.isVisible == true { historyWindow?.dismiss() }
         if !standalone && demo == nil { detach() }
         nextPermissionCheck = .distantPast
         nextProbe = .distantPast
         tick()
     }
 
-    @objc func onTimer(_ timer: Timer) { tick() }
+    @objc func onTimer(_ timer: Timer) {
+        history.poll()
+        handoff?.checkProgress()
+        tick()
+    }
 
     func tick() {
         let now = Date()
@@ -139,7 +145,8 @@ extension AppController {
         probeID = nil
         cancelSelection()
         target = nil
-        if insetList { insetList = false }
+        if selectionArea != .outside { selectionArea = .outside }
+        if !listChoices.isEmpty { listChoices = [] }
         fullProbeAfter = .distantPast
         panel?.orderOut(nil)
         if standalone { standalone = false }
@@ -181,9 +188,15 @@ extension AppController {
         positionPanel()
     }
 
+    var dialogImages: [HistoryEntry] {
+        guard history.enabled, !standalone, !folded else { return [] }
+        return Array(history.images.prefix(5))
+    }
+
     func positionPanel() {
         guard handoff == nil, let primary = NSScreen.screens.first else { return }
-        var inset = false
+        var placement = PanelGeometry.SelectionArea.outside
+        var choices: [PanelGeometry.SelectionArea] = []
         let frame: CGRect
         if standalone {
             let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? primary
@@ -203,18 +216,19 @@ extension AppController {
                 return
             }
             let button = target?.buttonFrame.map { PanelGeometry.fromAccessibility($0, primaryTop: top) }
-            if target?.action == nil, !folded,
-                let inside = PanelGeometry.insetList(dialog: dialog, visible: screen.visibleFrame, fileCount: files.count)
-            {
-                frame = inside
-                inset = true
-            } else {
-                frame = PanelGeometry.place(
-                    dialog: dialog, visible: screen.visibleFrame, folded: folded,
-                    button: button, fileCount: files.count)
-            }
+            let chosen = PanelGeometry.layout(
+                dialog: dialog, visible: screen.visibleFrame, folded: folded,
+                button: button, fileCount: files.count + dialogImages.count, needsDrop: target?.action == nil,
+                preferred: preferredArea)
+            frame = chosen.frame
+            placement = chosen.selection
+            choices = chosen.choices
         }
-        if insetList != inset { insetList = inset }
+        if selectionArea != placement {
+            clearIconHint()
+            selectionArea = placement
+        }
+        if listChoices != choices { listChoices = choices }
         if panel == nil { panel = CompanionPanel(app: self) }
         guard let panel else { return }
         if panel.frame != frame {
@@ -253,6 +267,7 @@ extension AppController {
     }
 
     func cancelSelection() {
+        clearIconHint()
         operation?.cancel()
         operation = nil
         if handoff != nil {
@@ -276,6 +291,10 @@ extension AppController {
 
     func chooseFile(_ url: URL) {
         guard !busy, !folded else { return }
+        if selectionArea == .icons {
+            showIconHint(for: .file(url))
+            return
+        }
         if standalone {
             NSWorkspace.shared.activateFileViewerSelecting([url])
             notice = "可拖动文件到其他应用"
@@ -283,26 +302,55 @@ extension AppController {
         }
         guard target != nil || activeDemo != nil else { return }
         guard let target, target.action != nil else {
-            notice = insetList ? "请用鼠标或触控板点选文件" : "请放大打开窗口后再点选"
+            if usesHandoff { notice = "请用鼠标或触控板点选文件" }
+            else { notice = "请移回或放大文件框" }
             return
         }
         submit(url, to: target, token: beginSelection())
     }
 
+    func choosePastImage(_ id: String) {
+        guard !busy, !folded, history.enabled else { return }
+        if selectionArea == .icons { showIconHint(for: .pastImage(id)); return }
+        guard let target, target.action != nil, let data = history.image(id) else { return }
+        let token = beginSelection()
+        clipboardImages.prepare(data).onReady { [weak self] result in
+            guard let self, !token.cancelled else { return }
+            guard target.same(as: self.target), self.history.image(id) != nil else {
+                self.cancelSelection()
+                return
+            }
+            switch result {
+            case .success(let url): self.submit(url, to: target, token: token)
+            case .failure:
+                self.cancelSelection()
+                self.notice = "无法生成图片"
+            }
+        }
+    }
+
     func chooseImage() {
-        guard !busy, !folded, target != nil || standalone || activeDemo != nil else { return }
+        guard !busy, !folded, selectionArea != .needsSpace else { return }
+        if selectionArea == .icons {
+            showIconHint(for: .clipboard)
+            return
+        }
+        guard target != nil || standalone || activeDemo != nil else { return }
         // The inset surface handles the original press. A button action
         // without a press cannot start a native drag.
-        guard !insetList else { notice = "请点按剪贴板图片选中"; return }
+        guard !usesHandoff else {
+            notice = "请点按剪贴板图片选中"
+            return
+        }
         preparedImage = nil
-        let data: Data
-        do { data = try ClipboardImage.read() } catch {
-            notice = ClipboardImage.Failure.empty.rawValue
+        let request: ClipboardImage.Request
+        do { request = try ClipboardImage.Request() } catch {
+            notice = (error as? ClipboardImage.Failure)?.rawValue ?? "无法读取图片"
             return
         }
         let token = beginSelection()
         let destination = target
-        clipboardImages.prepare(data).onReady { [weak self] result in
+        clipboardImages.prepare(request).onReady { [weak self] result in
             guard let self, !token.cancelled else { return }
             switch result {
             case .success(let url):
@@ -311,7 +359,7 @@ extension AppController {
                     self.submit(url, to: destination, token: token)
                 } else {
                     self.cancelSelection()
-                    self.notice = self.insetList ? "点按剪贴板图片选中" : "图片已生成，可拖动图片到目标窗口"
+                    self.notice = self.usesHandoff ? "点剪贴板图标选中" : "图片已生成，可拖动图片到目标窗口"
                 }
             case .failure(let error):
                 self.cancelSelection()

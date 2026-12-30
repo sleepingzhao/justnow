@@ -6,20 +6,35 @@ import ImageIO
 enum ClipboardImage {
     enum Failure: String, Error {
         case empty = "剪贴板里没有 PNG 或 TIFF 图片"
+        case changed = "剪贴板已更新，请重新点选"
         case large = "图片过大，请使用 4000 万像素以内的图片"
         case invalid = "图片无法解码，请重新截图"
         case write = "临时图片写入失败，请检查剩余空间"
     }
 
-    /// Called by the clipboard button only. No polling, no writes to the pasteboard.
-    @MainActor static func read() throws -> Data {
-        let pasteboard = NSPasteboard.general
-        let version = pasteboard.changeCount
-        guard let type = pasteboard.availableType(from: [.png, .tiff]),
-            let data = pasteboard.data(forType: type), !data.isEmpty,
-            pasteboard.changeCount == version
-        else { throw Failure.empty }
-        return data
+    /// Capture the user's choice on the press, without waiting for another
+    /// application to render promised pixels before AppKit gets the event.
+    struct Request {
+        private let name: NSPasteboard.Name
+        private let version: Int
+        private let type: NSPasteboard.PasteboardType
+
+        @MainActor init(from board: NSPasteboard = .general) throws {
+            name = board.name
+            version = board.changeCount
+            guard let format = board.availableType(from: [.png, .tiff]) else { throw Failure.empty }
+            guard board.changeCount == version else { throw Failure.changed }
+            type = format
+        }
+
+        func read() throws -> Data {
+            let board = NSPasteboard(name: name)
+            guard board.changeCount == version else { throw Failure.changed }
+            let data = board.data(forType: type)
+            guard board.changeCount == version else { throw Failure.changed }
+            guard let data, !data.isEmpty else { throw Failure.empty }
+            return data
+        }
     }
 
     /// Decode only after checking the declared dimensions. Rendering and PNG
@@ -87,8 +102,17 @@ final class ClipboardImageStore {
         nextCleanup = Date().addingTimeInterval(3600)
     }
 
+    func prepare(_ request: ClipboardImage.Request) -> ClipboardFile {
+        prepare { try request.read() }
+    }
+
     func prepare(_ data: Data) -> ClipboardFile {
+        prepare { data }
+    }
+
+    private func prepare(_ read: @escaping () throws -> Data) -> ClipboardFile {
         ClipboardFile(queue: worker) {
+            let data = try read()
             if Date() >= self.nextCleanup { self.cleanup() }
             let digest = SHA256.hash(data: data)
             if let hit = self.last, hit.digest == digest, Stamp(hit.url) == hit.stamp {
@@ -104,7 +128,8 @@ final class ClipboardImageStore {
 
 /// Start the native session on the physical press. The chooser asks for a
 /// regular file URL, which we supply only once PNG encoding has completed.
-/// The worker never calls back into AppKit or waits on the main thread.
+/// The worker reads the requested pasteboard version and encodes the PNG
+/// without dispatching synchronously back to the main thread.
 final class ClipboardFile: NSObject, NSPasteboardItemDataProvider {
     private let ready = DispatchGroup()
     private var result: Result<URL, Error>?

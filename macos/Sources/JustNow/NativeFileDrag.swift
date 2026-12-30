@@ -18,6 +18,7 @@ enum OriginalFileDrag {
 enum NativeFileSource: Equatable {
     case file(URL)
     case clipboard
+    case pastImage(String)
 }
 
 @MainActor
@@ -51,7 +52,7 @@ private final class FilePressGesture: NSGestureRecognizer {
     private(set) var press: NSEvent?
 
     override func mouseDown(with event: NSEvent) {
-        guard let row = view as? NativeFileDragView, row.enabled, row.app?.insetList == true,
+        guard let row = view as? NativeFileDragView, row.enabled, row.acceptsHandoff(at: event.locationInWindow),
               event.type == .leftMouseDown, event.window === row.window,
               row.visibleRect.contains(row.convert(event.locationInWindow, from: nil)),
               event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty
@@ -77,9 +78,18 @@ final class NativeFileDragView: NSView, NSDraggingSource {
     var enabled = true
     var click: (() -> Void)?
     var hover: ((Bool) -> Void)?
-    private var pressed: (event: NSEvent, file: URL)?
+    private var pressed: (event: NSEvent, source: NativeFileSource)?
     private var monitoring: NSTrackingArea?
     private(set) var filePress: NSGestureRecognizer?
+
+    func acceptsHandoff(at windowPoint: CGPoint) -> Bool {
+        guard let app else { return false }
+        switch app.selectionArea {
+        case .outside, .needsSpace: return false
+        case .icons: return windowPoint.x >= 0 && windowPoint.x <= PanelGeometry.iconPressWidth
+        case .rows: return true
+        }
+    }
 
     @available(macOS 27, *)
     func installFilePress() {
@@ -92,7 +102,7 @@ final class NativeFileDragView: NSView, NSDraggingSource {
     @available(macOS 27, *)
     @objc private func pressedFile(_ gesture: FilePressGesture) {
         guard gesture.state == .began, let event = gesture.press, enabled, let source,
-              let app, app.insetList else { return }
+              let app, acceptsHandoff(at: event.locationInWindow) else { return }
         app.startHandoff(source, from: self, event: event, gesture: gesture)
     }
 
@@ -117,31 +127,46 @@ final class NativeFileDragView: NSView, NSDraggingSource {
     override func mouseDown(with event: NSEvent) {
         pressed = nil
         guard enabled, let source else { return }
-        if let app, app.insetList {
+        if let app, acceptsHandoff(at: event.locationInWindow) {
             app.startHandoff(source, from: self, event: event)
             return
         }
-        guard case .file(let file) = source else { return }
-        pressed = (event, file)
+        pressed = (event, source)
     }
 
     override func mouseUp(with event: NSEvent) {
         let start = pressed
         pressed = nil
-        guard enabled, let start, source == .file(start.file),
+        guard enabled, let start, source == start.source,
             bounds.contains(convert(event.locationInWindow, from: nil))
         else { return }
         click?()
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard enabled, let start = pressed, source == .file(start.file) else { return }
+        guard enabled, let start = pressed, source == start.source else { return }
         let x = event.locationInWindow.x - start.event.locationInWindow.x
         let y = event.locationInWindow.y - start.event.locationInWindow.y
         guard x * x + y * y >= 16 else { return }
         // Once the user starts a drag, mouseUp must never execute the click action.
         pressed = nil
-        guard let writer = OriginalFileDrag.writer(for: start.file) else { return }
+        let writer: NSPasteboardItem?
+        switch start.source {
+        case .file(let url):
+            writer = OriginalFileDrag.writer(for: url)
+        case .pastImage(let id):
+            guard let app, !app.busy, let data = app.history.image(id) else { return }
+            writer = app.clipboardImages.prepare(data).writer()
+        case .clipboard:
+            guard let app, app.selectionArea == .icons, !app.busy else { return }
+            do {
+                writer = app.clipboardImages.prepare(try ClipboardImage.Request()).writer()
+            } catch {
+                app.notice = (error as? ClipboardImage.Failure)?.rawValue ?? "无法读取图片"
+                return
+            }
+        }
+        guard let writer else { return }
         let draggingItem = NSDraggingItem(pasteboardWriter: writer)
         let here = convert(event.locationInWindow, from: nil)
         let icon = NSImage(systemSymbolName: "doc.fill", accessibilityDescription: nil) ?? NSImage(size: NSSize(width: 32, height: 32))

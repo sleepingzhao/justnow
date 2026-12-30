@@ -104,9 +104,9 @@ for arch in "${archs[@]}"; do
             macos/Tests/PortableTests.swift macos/Tests/AccessibilityTests.swift \
             "$lib" -o "$stage/PortableTests"
         "$stage/PortableTests"
-        xcrun swiftc "${flags[@]}" macos/Sources/Shared/Core.swift \
+        xcrun swiftc "${flags[@]}" macos/Sources/Shared/Core.swift macos/Sources/Shared/{DialogPolicy,Selection}.swift \
             macos/Sources/JustNow/FolderAccess.swift macos/Sources/JustNow/ClipboardImage.swift \
-            macos/Tests/NativeTests.swift "$lib" -framework AppKit -framework ImageIO \
+            macos/Sources/JustNow/History.swift macos/Tests/NativeTests.swift "$lib" -framework AppKit -framework ImageIO \
             -framework CoreGraphics -o "$stage/NativeTests"
         "$stage/NativeTests"
     fi
