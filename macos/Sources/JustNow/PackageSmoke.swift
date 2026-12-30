@@ -6,12 +6,22 @@ import SwiftUI
 enum PackageSmoke {
     struct Failed: Error { let check: String }
     static func run() throws {
-        var hits = [12, 12, 34].makeIterator()
-        guard HandoffTarget.exposed(source: 12, destination: 34, hitTest: { hits.next() ?? 0 }),
-              !HandoffTarget.exposed(source: 12, destination: 34, hitTest: { 56 }),
-              !HandoffTarget.exposed(source: 12, destination: 34, hitTest: { 0 }),
-              !HandoffTarget.exposed(source: 12, destination: 34, hitTest: { 12 })
-        else { throw Failed(check: "stationary press requires the original chooser to become hittable") }
+        // Drive the fake window sequence and its clock together. A cold AppKit
+        // event loop on a CI host can outlast the entire simulated transition.
+        func checkWindow(_ hits: [Int], expected: Bool, waits: Int) throws {
+            var tick = 0
+            let exposed = HandoffTarget.exposed(source: 12, destination: 34,
+                now: { Double(tick) / 1000 }, wait: { tick += 1 },
+                hitTest: { tick < hits.count ? hits[tick] : 0 })
+            guard exposed == expected, tick == waits else {
+                throw Failed(check: "chooser visibility after \(tick) simulated milliseconds")
+            }
+        }
+        try checkWindow([34], expected: true, waits: 0)
+        try checkWindow([12, 12, 34], expected: true, waits: 2)
+        try checkWindow([56, 34], expected: false, waits: 0)
+        try checkWindow([0, 34], expected: false, waits: 0)
+        try checkWindow(Array(repeating: 12, count: 26) + [34], expected: false, waits: 25)
         var pending = HandoffProgress()
         guard !pending.expired(at: 0, buttonDown: false),
               pending.expired(at: 2.1, buttonDown: false)

@@ -23,13 +23,20 @@ struct HandoffProgress {
 @MainActor
 enum HandoffTarget {
     static func exposed(source: Int, destination: Int, hitTest: () -> Int) -> Bool {
-        let deadline = ProcessInfo.processInfo.systemUptime + 0.025
+        exposed(source: source, destination: destination, now: { ProcessInfo.processInfo.systemUptime }, wait: {
+            _ = NSApp.nextEvent(matching: [], until: Date(timeIntervalSinceNow: 0.001),
+                                inMode: .eventTracking, dequeue: false)
+        }, hitTest: hitTest)
+    }
+
+    static func exposed(source: Int, destination: Int, now: () -> TimeInterval,
+                        wait: () -> Void, hitTest: () -> Int) -> Bool {
+        let deadline = now() + 0.025
         while true {
             let hit = hitTest()
             if hit == destination { return true }
-            guard hit == source, ProcessInfo.processInfo.systemUptime < deadline else { return false }
-            _ = NSApp.nextEvent(matching: [], until: Date(timeIntervalSinceNow: 0.001),
-                                inMode: .eventTracking, dequeue: false)
+            guard hit == source, now() < deadline else { return false }
+            wait()
         }
     }
 }
