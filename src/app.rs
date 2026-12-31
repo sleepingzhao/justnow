@@ -1,9 +1,10 @@
-use crate::{clip, dialog, files, history_win, history_window, panel, tray};
+use crate::{clip, demo, dialog, file_icons, files, history_win, history_window, panel, tray};
 use dialog::{Dialog, Place, Surface};
 use panel::{Canvas, Content, Hit};
 use std::{
     cell::RefCell,
-    ffi::c_void,
+    ffi::{OsString, c_void},
+    os::windows::ffi::OsStringExt,
     path::PathBuf,
     ptr::{null, null_mut},
     sync::{
@@ -15,7 +16,7 @@ use std::{
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
-    System::{Com::*, LibraryLoader::*},
+    System::{Com::*, LibraryLoader::*, Threading::*},
     UI::{
         Accessibility::*, Controls::WM_MOUSELEAVE, HiDpi::*, Input::KeyboardAndMouse::*, Shell::*,
         WindowsAndMessaging::*,
@@ -28,6 +29,7 @@ const DONE: u32 = WM_APP + 3;
 const DEMO: u32 = WM_APP + 4;
 const TRACK: usize = 1;
 const TRAY_RETRY: usize = 2;
+const DEMO_START: usize = 3;
 static WINDOW: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
 thread_local! {
     static APP:RefCell<Option<App>>=const{RefCell::new(None)};
@@ -40,6 +42,7 @@ pub fn wide(v: &str) -> Vec<u16> {
 enum Response {
     Recent(u64, Vec<files::Entry>),
     Files(u64, Vec<files::Entry>),
+    Icons(file_icons::Batch),
     Saved(u64, std::io::Result<PathBuf>),
 }
 struct App {
@@ -48,6 +51,7 @@ struct App {
     seen: HWND,
     folded: Vec<Dialog>,
     retries: u8,
+    demo_retries: u8,
     paused: bool,
     place: Option<Place>,
     canvas: Option<Canvas>,
@@ -73,6 +77,29 @@ fn wake(msg: u32) {
         }
     }
 }
+
+pub(crate) fn dialog_changed() {
+    wake(CHECK);
+}
+
+pub(crate) fn window_process(hwnd: HWND) -> Option<(u32, PathBuf)> {
+    unsafe {
+        let mut pid = 0;
+        if GetWindowThreadProcessId(hwnd, &mut pid) == 0 || pid == 0 {
+            return None;
+        }
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let mut buf = [0u16; 2048];
+        let mut n = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut n) != 0;
+        CloseHandle(handle);
+        ok.then(|| (pid, PathBuf::from(OsString::from_wide(&buf[..n as usize]))))
+    }
+}
+
 unsafe extern "system" fn changed(
     _: HWINEVENTHOOK,
     _: u32,
@@ -82,7 +109,7 @@ unsafe extern "system" fn changed(
     _: u32,
     _: u32,
 ) {
-    wake(CHECK);
+    dialog_changed();
 }
 
 fn invalidate(hwnd: HWND) {
@@ -102,6 +129,7 @@ impl App {
             seen: null_mut(),
             folded: Vec::new(),
             retries: 0,
+            demo_retries: 0,
             paused: false,
             target: None,
             place: None,
@@ -132,6 +160,20 @@ impl App {
         std::thread::spawn(move || {
             let entries = files::scan(source.as_deref());
             let _ = tx.send(Response::Files(id, entries));
+            wake(DONE);
+        });
+    }
+    fn load_icons(&mut self) {
+        let missing = self
+            .view
+            .icons
+            .request(self.view.files.iter().map(files::Entry::ext));
+        if missing.is_empty() {
+            return;
+        }
+        let tx = self.sender.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(Response::Icons(file_icons::load(missing)));
             wake(DONE);
         });
     }
@@ -283,6 +325,18 @@ impl App {
         self.sync_recording();
     }
 
+    fn start_demo(&mut self) {
+        demo::show();
+        if demo::waiting() {
+            // Limit startup polling to eight seconds. A later return to
+            // this chooser also goes through the normal foreground hook.
+            self.demo_retries = 200;
+            unsafe {
+                SetTimer(self.hwnd, DEMO_START, 40, None);
+            }
+        }
+    }
+
     fn check(&mut self, changed: bool) {
         let fg = unsafe { GetForegroundWindow() };
 
@@ -292,7 +346,8 @@ impl App {
             self.folded.retain(|t| t.alive());
             self.hide();
         }
-        if self.paused
+        demo::attach(fg);
+        if (self.paused && !demo::is_chooser(fg))
             || fg.is_null()
             || fg == self.hwnd
             || unsafe { IsIconic(fg) != 0 || (self.target.is_some() && IsWindowVisible(fg) == 0) }
@@ -353,7 +408,7 @@ impl App {
             self.hide();
             return;
         };
-        if self.place != Some(place) {
+        if self.place != Some(place) || unsafe { IsWindowVisible(self.hwnd) == 0 } {
             if let Surface::Panel(rows) = place.surface {
                 self.view.offset = self.view.offset.min(self.view.count().saturating_sub(rows));
             }
@@ -407,6 +462,14 @@ impl App {
                         self.view.files = entries;
                         self.view.offset = 0;
                         self.view.hover = None;
+                        self.load_icons();
+                    }
+                }
+                // Icon results are keyed by type, never by a previous dialog's row.
+                Response::Icons(icons) => {
+                    self.view.icons.complete(icons);
+                    if self.panel_active() {
+                        self.load_icons();
                     }
                 }
                 Response::Saved(id, result) if id == self.generation => {
@@ -562,7 +625,7 @@ impl App {
         {
             self.canvas = Canvas::new(self.hwnd, p).ok();
         }
-        if let Some(c) = &self.canvas {
+        if let Some(c) = &mut self.canvas {
             if c.paint(&self.view, p).is_err() {
                 self.canvas = None;
                 invalidate(self.hwnd);
@@ -592,6 +655,19 @@ impl App {
         match msg {
             CHECK => self.check(true),
             WM_TIMER if w == TRACK => self.check(false),
+            WM_TIMER if w == DEMO_START => {
+                self.demo_retries = self.demo_retries.saturating_sub(1);
+                let fg = unsafe { GetForegroundWindow() };
+                demo::attach(fg);
+                if demo::is_chooser(fg) {
+                    self.check(true);
+                }
+                if self.demo_retries == 0 || !demo::waiting() {
+                    unsafe {
+                        KillTimer(self.hwnd, DEMO_START);
+                    }
+                }
+            }
             WM_TIMER if w == TRAY_RETRY => self.register_tray(),
             WM_HOTKEY if w == history_win::HOTKEY as usize => {
                 self.history_action(tray::HISTORY, history_window::Origin::current())
@@ -611,7 +687,7 @@ impl App {
                 invalidate(self.hwnd);
             }
             DONE => self.received(),
-            DEMO => dialog::demo(),
+            DEMO => self.start_demo(),
             TRAY => {
                 // The tray menu temporarily activates our window.
                 let origin = if l as u32 == WM_RBUTTONUP && self.history.enabled {
@@ -630,7 +706,7 @@ impl App {
                     tray::EXIT => unsafe {
                         PostMessageW(self.hwnd, WM_CLOSE, 0, 0);
                     },
-                    tray::DEMO => dialog::demo(),
+                    tray::DEMO => self.start_demo(),
                     n if n >= tray::ENABLE => self.history_action(n, origin),
                     tray::PAUSE => {
                         self.paused = !self.paused;
@@ -759,6 +835,13 @@ pub fn run() {
         let existing = FindWindowW(class.as_ptr(), null());
         if !existing.is_null() {
             if !autostart {
+                // Explorer activated the second process. Let the running copy
+                // show the chooser in front, but only for this exact executable.
+                if let Some((pid, image)) = window_process(existing)
+                    && std::env::current_exe().is_ok_and(|exe| exe == image)
+                {
+                    AllowSetForegroundWindow(pid);
+                }
                 PostMessageW(existing, DEMO, 0, 0);
             }
             return;

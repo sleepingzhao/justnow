@@ -1,9 +1,10 @@
 use crate::{
     clip::Preview,
     dialog::{BASE, Place, ROW, Surface},
+    file_icons,
     files::{Entry, age},
 };
-use std::ffi::c_void;
+use std::{collections::BTreeMap, ffi::c_void};
 use windows::{
     Win32::{
         Foundation::HWND,
@@ -27,7 +28,7 @@ const WHITE: u32 = 0xffffff;
 const SOFT: u32 = 0xf4f5f7;
 const HOVER: u32 = 0xeef4fb;
 
-// Segoe MDL2 Assets, shared by the companion and the history list.
+// Segoe MDL2 Assets for the compact clipboard history list.
 // Use the extension only. Painting should never open the file.
 pub(crate) fn file_glyph(ext: &str) -> &'static str {
     match ext {
@@ -57,6 +58,7 @@ pub enum Hit {
 #[derive(Default)]
 pub struct Content {
     pub files: Vec<Entry>,
+    pub icons: file_icons::Cache,
     pub image: Option<Preview>,
     pub past: Vec<(u64, Preview, std::time::Instant)>,
     pub hover: Option<Hit>,
@@ -109,6 +111,7 @@ pub struct Canvas {
     target: ID2D1HwndRenderTarget,
     brush: ID2D1SolidColorBrush,
     fonts: Vec<IDWriteTextFormat>,
+    icons: BTreeMap<String, ID2D1Bitmap>,
     pub dimensions: (i32, i32, u32),
 }
 
@@ -153,7 +156,7 @@ impl Canvas {
             let brush = target.CreateSolidColorBrush(&rgb(INK), None)?;
             let writer: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let mut fonts = vec![];
-            // Brand, file name, metadata, emphasis, file icon, actions, age, empty state, reopen.
+            // Brand, file name, metadata, emphasis, clipboard, actions, age, empty state, reopen, badge.
             for (size, bold, align) in [
                 (15., true, 0),
                 (14., false, 0),
@@ -164,6 +167,7 @@ impl Canvas {
                 (12., false, 1),
                 (13., false, 2),
                 (13.5, true, 0),
+                (10., true, 2),
             ] {
                 let family = if matches!(fonts.len(), 4 | 5) {
                     w!("Segoe MDL2 Assets")
@@ -202,6 +206,7 @@ impl Canvas {
                 target,
                 brush,
                 fonts,
+                icons: BTreeMap::new(),
                 dimensions: (p.w, p.h, p.dpi),
             })
         }
@@ -285,6 +290,49 @@ impl Canvas {
         }
         Ok(())
     }
+    fn file_icon(&mut self, ext: &str, top: f32, cache: &file_icons::Cache) {
+        if let Some(icon) = cache.get(ext) {
+            if !self.icons.contains_key(ext) {
+                let bitmap = unsafe {
+                    self.target.CreateBitmap(
+                        D2D_SIZE_U {
+                            width: icon.side,
+                            height: icon.side,
+                        },
+                        Some(icon.pixels.as_ptr().cast()),
+                        icon.side * 4,
+                        &D2D1_BITMAP_PROPERTIES {
+                            pixelFormat: D2D1_PIXEL_FORMAT {
+                                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                            },
+                            dpiX: 96.,
+                            dpiY: 96.,
+                        },
+                    )
+                };
+                if let Ok(bitmap) = bitmap {
+                    self.icons.insert(ext.to_owned(), bitmap);
+                }
+            }
+            if let Some(bitmap) = self.icons.get(ext) {
+                unsafe {
+                    self.target.DrawBitmap(
+                        bitmap,
+                        Some(&rect(23., top + 7., 32., 32.)),
+                        1.,
+                        D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                        None,
+                    );
+                }
+                return;
+            }
+        }
+        let (name, ink, paper) = file_icons::badge(ext);
+        let bounds = rect(21., top + 7., 36., 32.);
+        self.fill(bounds, 7., paper);
+        self.text(&name, bounds, 9, ink);
+    }
     fn paint_button(&self, view: &Content, p: Place) -> Result<()> {
         let over = view.hover == Some(Hit::Reopen);
         let scale = 96. / p.dpi as f32;
@@ -314,11 +362,12 @@ impl Canvas {
         unsafe { self.target.EndDraw(None, None) }
     }
 
-    pub fn paint(&self, view: &Content, p: Place) -> Result<()> {
+    pub fn paint(&mut self, view: &Content, p: Place) -> Result<()> {
         let Surface::Panel(rows) = p.surface else {
             return self.paint_button(view, p);
         };
         let over = view.hover.unwrap_or(Hit::None);
+        self.icons.retain(|ext, _| view.icons.get(ext).is_some());
         let bottom = (BASE + rows as i32 * ROW) as f32;
         unsafe {
             self.target.BeginDraw();
@@ -428,12 +477,7 @@ impl Canvas {
             if active {
                 self.fill(rect(9., top, 318., 46.), 8., HOVER)
             }
-            self.text(
-                file_glyph(&file.ext()),
-                rect(19., top, 40., 46.),
-                4,
-                if active { ACCENT } else { MUTED },
-            );
+            self.file_icon(&file.ext(), top, &view.icons);
             self.text(&file.name(), rect(69., top + 3., 243., 21.), 1, INK);
             self.text(&file.origin, rect(69., top + 23., 132., 19.), 2, MUTED);
             self.text(

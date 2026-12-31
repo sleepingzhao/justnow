@@ -10,7 +10,7 @@
 
 | 系统 | 下载 | 快速体验 |
 | --- | --- | --- |
-| Windows 10/11 x64 | [Windows 0.4.0 ZIP](https://github.com/sleepingzhao/justnow/releases/download/v0.4.0/JustNow-Windows-x64-0.4.0.zip) | 解压运行 JustNow.exe，双击托盘图标 |
+| Windows 10/11 x64 | [Windows 0.4.1 ZIP](https://github.com/sleepingzhao/justnow/releases/download/v0.4.1/JustNow-Windows-x64-0.4.1.zip) | 解压运行 JustNow.exe，双击托盘图标 |
 | macOS 13+ · Apple Silicon | [Mac 0.4.0 ZIP](https://github.com/sleepingzhao/justnow/releases/download/v0.4.0/JustNow-macOS-arm64-0.4.0.zip) | 解压后将 JustNow.app 放入「应用程序」，从菜单栏选择「试选文件…」 |
 
 [全部版本与校验值](https://github.com/sleepingzhao/justnow/releases) · [Mac 设置与源码构建](macos/README.md) · [本地试用指南](docs/TESTING.zh-CN.md)
@@ -47,6 +47,7 @@ Mac 上用 ⌃⇧⌘4 截图到剪贴板，打开文件框后按面板提示点�
 
 - 快捷键冲突时可更换最后一个字母，也可从托盘或菜单栏打开历史。
 - 在目标应用中打开历史，搜索文本、链接、截图和文件。单击或用方向键选中后按回车，内容会复制到系统剪贴板并粘贴到原应用。Esc 关闭。缺少控制权限或无法确认原窗口时，只复制。若剪贴板已变化，会取消粘贴。
+- Windows 上，点记录右侧的星标可收藏或取消收藏，面板会保持打开。右键可删除单条记录，右上角的「…」可暂停记录或清空历史。粘贴截图时同时提供 PNG 和位图，无需生成临时文件。
 - Mac 会优先核对原控件。如果应用只提供窗口信息，面板会显示「单击粘贴到原窗口」。此时由原应用决定粘贴位置，请先把光标放在正确的输入框内。
 - 「最近文件」使用现有来源目录。历史中的文件只保存单个文件的路径。原文件移动或删除后，可能无法再复制。
 - 文件框会列出最多五张历史图片。点选时生成 PNG，无需先改变系统剪贴板。目标程序可能立即处理所选文件。
@@ -57,9 +58,11 @@ Mac 上用 ⌃⇧⌘4 截图到剪贴板，打开文件框后按面板提示点�
 ## Windows 快速体验
 
 1. 在 Windows x64 压缩包中解压并运行 `JustNow.exe`（自行构建时使用构建输出）。托盘里会出现绿色箭头，图标可能在「显示隐藏的图标」内。
-2. 双击托盘图标打开本地体验框。也可以再次运行 EXE，或执行 `.\dist\JustNow.exe --demo`。体验框只显示返回的路径。
+2. 双击托盘图标打开本地体验框。也可以再次运行 EXE，或执行 `.\dist\JustNow.exe --demo`。体验框会显示和日常选文件时相同的面板，选取后只显示本地路径。
 3. 在浏览器中点击「选择文件」，或在应用里按 Ctrl+O。标准文件框出现后，点击面板中的文件或剪贴板图片。默认会同时触发原生「打开」，网站或应用可能随即上传所选文件。
 4. 想先核对文件时，在托盘右键菜单勾选「只填入路径，手动确认」。同一菜单可暂停和退出。手动确认和暂停仅在本次运行中生效。
+
+最近文件优先显示 Windows 关联的文件类型图标。系统没有提供专用图标时，面板会显示带颜色的类型标记，例如 DOC、XLS、PDF。查询图标只使用扩展名。
 
 ## Windows 收起与重新展开
 

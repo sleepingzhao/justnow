@@ -3,6 +3,7 @@ use crate::{
     app::wide,
     clip,
     history::{History, MAX_TEXT, Payload, excluded, shortcut_letter},
+    history_image::Screenshot,
 };
 use std::{
     ffi::OsString,
@@ -18,7 +19,6 @@ use windows_sys::{
             Memory::*,
             Ole::{CF_BITMAP, CF_DIB, CF_HDROP, CF_UNICODETEXT},
             Registry::*,
-            Threading::*,
         },
         UI::{
             Controls::Dialogs::*, Input::KeyboardAndMouse::*, Shell::DragQueryFileW,
@@ -239,31 +239,90 @@ impl Recorder {
     }
 
     pub fn copy(&mut self, hwnd: HWND, value: &Payload) -> Option<u32> {
+        // Prepare every representation before opening or emptying the board.
+        // PNG goes first for rich editors. A failed optional format must
+        // never prevent us from offering the regular Windows bitmap.
+        let png = if let Payload::Image {
+            width,
+            height,
+            bgra,
+        } = value
+        {
+            let format = unsafe { RegisterClipboardFormatW(w!("PNG")) };
+            let image = Screenshot::new(*width, *height, bgra)?;
+            (format != 0)
+                .then(|| image.png().ok())
+                .flatten()
+                .and_then(|data| ClipboardBlock::new(format, &data))
+        } else {
+            None
+        };
         let (format, data) = encode(value)?;
+        let primary = ClipboardBlock::new(format as u32, &data)?;
+        drop(data);
         unsafe {
-            let handle = GlobalAlloc(GMEM_MOVEABLE, data.len());
+            if OpenClipboard(hwnd) == 0 {
+                return None;
+            }
+            let guard = OpenBoard;
+            if EmptyClipboard() == 0 {
+                return None;
+            }
+            let has_png = png.is_some_and(ClipboardBlock::publish);
+            if !primary.publish() && !has_png {
+                return None;
+            }
+            // Closing the clipboard can add synthesized formats. Snapshot the
+            // final sequence only if our window still owns the contents.
+            drop(guard);
+            let version = GetClipboardSequenceNumber();
+            self.last = if GetClipboardOwner() == hwnd {
+                version
+            } else {
+                0
+            };
+            Some(self.last)
+        }
+    }
+}
+
+// Windows takes ownership only after SetClipboardData succeeds.
+struct ClipboardBlock {
+    format: u32,
+    handle: HGLOBAL,
+}
+
+impl ClipboardBlock {
+    fn new(format: u32, bytes: &[u8]) -> Option<Self> {
+        unsafe {
+            let handle = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes.len());
             if handle.is_null() {
                 return None;
             }
+            let block = Self { format, handle };
             let ptr = GlobalLock(handle);
             if ptr.is_null() {
-                GlobalFree(handle);
                 return None;
             }
-            std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.cast(), data.len());
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.cast(), bytes.len());
             GlobalUnlock(handle);
-            if OpenClipboard(hwnd) == 0 {
-                GlobalFree(handle);
-                return None;
-            }
-            let _guard = OpenBoard;
-            if EmptyClipboard() == 0 || SetClipboardData(format as u32, handle).is_null() {
-                GlobalFree(handle);
-                return None;
-            }
-            // The clipboard owns the memory from here onwards.
-            self.last = GetClipboardSequenceNumber();
-            Some(self.last)
+            Some(block)
+        }
+    }
+
+    fn publish(self) -> bool {
+        if unsafe { SetClipboardData(self.format, self.handle) }.is_null() {
+            return false;
+        }
+        std::mem::forget(self);
+        true
+    }
+}
+
+impl Drop for ClipboardBlock {
+    fn drop(&mut self) {
+        unsafe {
+            GlobalFree(self.handle);
         }
     }
 }
@@ -278,26 +337,10 @@ impl Drop for OpenBoard {
 }
 
 fn permitted(hwnd: HWND, blocked: &[String]) -> bool {
-    unsafe {
-        let mut pid = 0;
-        GetWindowThreadProcessId(hwnd, &mut pid);
-        if pid == 0 {
-            return false;
-        }
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if handle.is_null() {
-            return false;
-        }
-        let mut buf = [0u16; 2048];
-        let mut n = buf.len() as u32;
-        let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut n) != 0;
-        CloseHandle(handle);
-        if !ok {
-            return false;
-        }
-        let path = String::from_utf16_lossy(&buf[..n as usize]);
-        !excluded(path.rsplit('\\').next().unwrap_or_default(), blocked)
-    }
+    crate::app::window_process(hwnd).is_some_and(|(_, path)| {
+        path.file_name()
+            .is_some_and(|name| !excluded(&name.to_string_lossy(), blocked))
+    })
 }
 
 fn read_block(format: u32, limit: usize) -> Option<Vec<u8>> {
@@ -365,16 +408,7 @@ fn encode(value: &Payload) -> Option<(u16, Vec<u8>)> {
             width,
             height,
             bgra,
-        } => {
-            let mut data = vec![0; 40];
-            data[0] = 40;
-            data[4..8].copy_from_slice(&width.to_le_bytes());
-            data[8..12].copy_from_slice(&(-(*height as i32)).to_le_bytes());
-            data[12] = 1;
-            data[14] = 32;
-            data.extend_from_slice(bgra);
-            (CF_DIB, data)
-        }
+        } => (CF_DIB, Screenshot::new(*width, *height, bgra)?.dib()),
     })
 }
 
@@ -415,7 +449,7 @@ mod tests {
         .unwrap();
         assert_eq!(fmt, CF_DIB);
         assert_eq!(data.len(), 44);
-        assert_eq!(&data[8..12], &(-1i32).to_le_bytes());
+        assert_eq!(&data[8..12], &1i32.to_le_bytes());
         assert_eq!(&data[40..], &[1, 2, 3, 255]);
         let (fmt, data) = encode(&Payload::File(std::env::current_exe().unwrap())).unwrap();
         assert_eq!(fmt, CF_HDROP);

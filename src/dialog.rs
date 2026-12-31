@@ -1,17 +1,28 @@
-use crate::wide;
-use std::{os::windows::ffi::OsStrExt, path::Path, ptr::null_mut};
+use crate::demo;
+use std::{os::windows::ffi::OsStrExt, path::Path};
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
-    UI::{HiDpi::*, Input::KeyboardAndMouse::IsWindowEnabled, WindowsAndMessaging::*},
+    UI::{
+        Controls::{cmb13, edt1},
+        HiDpi::*,
+        Input::KeyboardAndMouse::IsWindowEnabled,
+        WindowsAndMessaging::*,
+    },
 };
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct Dialog {
     pub hwnd: HWND,
     process: u32,
-    edit: HWND,
+    filename: Filename,
     open: HWND,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+enum Filename {
+    Demo,
+    External(HWND),
 }
 
 fn class(hwnd: HWND) -> String {
@@ -35,7 +46,7 @@ fn send(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<usize> {
     };
     (ok != 0).then_some(r)
 }
-fn text(hwnd: HWND) -> Option<String> {
+pub(crate) fn text(hwnd: HWND) -> Option<String> {
     let mut s = [0; 128];
     let n = send(hwnd, WM_GETTEXT, s.len(), s.as_mut_ptr() as isize)?;
     Some(String::from_utf16_lossy(&s[..n.min(s.len())]))
@@ -84,23 +95,47 @@ fn is_open(caption: &str, title: &str) -> bool {
 struct Controls {
     edit: HWND,
     view: bool,
+    demo: bool,
+}
+
+fn filename_edit(child: HWND, demo: bool) -> bool {
+    unsafe {
+        let parent = GetParent(child);
+        let id = GetDlgCtrlID(child);
+        // The filename edit can sit inside ComboBoxEx32 -> ComboBox -> Edit.
+        // An unadorned edt1 is also used in unrelated dialogs, so restrict
+        // that form to the exact chooser registered by our own demo.
+        IsWindowVisible(child) != 0
+            && ((demo && id == edt1 as i32)
+                || id == cmb13 as i32
+                || GetDlgCtrlID(parent) == cmb13 as i32
+                || (class(parent) == "ComboBox" && GetDlgCtrlID(GetParent(parent)) == cmb13 as i32))
+    }
 }
 unsafe extern "system" fn find_child(child: HWND, data: LPARAM) -> i32 {
     // EnumChildWindows is synchronous. The caller owns the Controls for the full call.
     let found = unsafe { &mut *(data as *mut Controls) };
     match class(child).as_str() {
-        "Edit"
-            if unsafe {
-                IsWindowVisible(child) != 0
-                    && (GetDlgCtrlID(child) == 1148 || GetDlgCtrlID(GetParent(child)) == 1148)
-            } =>
-        {
-            found.edit = child
-        }
+        "Edit" if filename_edit(child, found.demo) => found.edit = child,
         "SHELLDLL_DefView" | "DirectUIHWND" => found.view = true,
         _ => {}
     }
-    (found.edit.is_null() || !found.view) as i32
+    (found.edit.is_null() || !(found.demo || found.view)) as i32
+}
+
+fn find_filename(hwnd: HWND, demo: bool) -> Option<HWND> {
+    let mut controls = Controls {
+        demo,
+        ..Default::default()
+    };
+    unsafe {
+        EnumChildWindows(
+            hwnd,
+            Some(find_child),
+            (&mut controls as *mut Controls) as isize,
+        );
+    }
+    (!controls.edit.is_null() && (demo || controls.view)).then_some(controls.edit)
 }
 
 impl Dialog {
@@ -114,27 +149,38 @@ impl Dialog {
             {
                 return None;
             }
-            let open = GetDlgItem(hwnd, 1);
-            if open.is_null() || class(open) != "Button" || !is_open(&text(open)?, &text(hwnd)?) {
-                return None;
-            }
-            let mut controls = Controls::default();
-            EnumChildWindows(
-                hwnd,
-                Some(find_child),
-                (&mut controls as *mut Controls) as isize,
-            );
-            if controls.edit.is_null() || !controls.view {
-                return None;
-            }
             let mut process = 0;
-            GetWindowThreadProcessId(hwnd, &mut process);
+            let open = GetDlgItem(hwnd, IDOK);
+            if GetWindowThreadProcessId(hwnd, &mut process) == 0 || open.is_null() {
+                return None;
+            }
+            let filename = if process == std::process::id() {
+                // The registered trial is known to be an Open dialog. Show
+                // its real companion without waiting for Shell view details.
+                // Never attach to our other windows (e.g. application exclusions).
+                if !demo::is_chooser(hwnd) {
+                    return None;
+                }
+                Filename::Demo
+            } else {
+                if class(open) != "Button" || !is_open(&text(open)?, &text(hwnd)?) {
+                    return None;
+                }
+                Filename::External(find_filename(hwnd, false)?)
+            };
             Some(Self {
                 hwnd,
                 process,
-                edit: controls.edit,
+                filename,
                 open,
             })
+        }
+    }
+
+    fn edit(&self) -> Option<HWND> {
+        match self.filename {
+            Filename::External(handle) => Some(handle),
+            Filename::Demo => find_filename(self.hwnd, true),
         }
     }
 
@@ -147,7 +193,8 @@ impl Dialog {
         if unsafe { GetForegroundWindow() } != self.hwnd || Self::detect(self.hwnd) != Some(*self) {
             return Err("文件窗口已切换，请重新选择");
         }
-        if send(self.edit, WM_SETTEXT, 0, path16.as_ptr() as isize) != Some(1) {
+        let edit = self.edit().ok_or("文件框尚未就绪，请稍后重试")?;
+        if send(edit, WM_SETTEXT, 0, path16.as_ptr() as isize) != Some(1) {
             return Err("无法填入路径，请检查应用权限");
         }
         if confirm {
@@ -155,16 +202,12 @@ impl Dialog {
         }
         // Confirm the exact path again before asking the native dialog to open it.
         let mut check = vec![0u16; path16.len() + 1];
-        let len = send(
-            self.edit,
-            WM_GETTEXT,
-            check.len(),
-            check.as_mut_ptr() as isize,
-        );
+        let len = send(edit, WM_GETTEXT, check.len(), check.as_mut_ptr() as isize);
         if len != Some(path16.len() - 1)
             || check[..path16.len()] != path16
             || unsafe { GetForegroundWindow() != self.hwnd || IsWindowEnabled(self.open) == 0 }
             || Self::detect(self.hwnd) != Some(*self)
+            || self.edit() != Some(edit)
         {
             return Err("请检查文件名，手动点击「打开」");
         }
@@ -200,8 +243,11 @@ impl Dialog {
             let mut pid = 0;
             GetWindowThreadProcessId(self.hwnd, &mut pid) != 0
                 && pid == self.process
-                && IsChild(self.hwnd, self.edit) != 0
                 && IsChild(self.hwnd, self.open) != 0
+                && match self.filename {
+                    Filename::Demo => demo::is_chooser(self.hwnd),
+                    Filename::External(edit) => IsChild(self.hwnd, edit) != 0,
+                }
         }
     }
 
@@ -366,39 +412,6 @@ fn layout(r: RECT, a: RECT, dpi: u32) -> Place {
     }
 }
 
-pub fn demo() {
-    std::thread::spawn(|| unsafe {
-        use windows_sys::Win32::{System::Com::*, UI::Controls::Dialogs::*};
-        CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED as u32);
-        let mut s = [0u16; 4096];
-        let title = wide("JustNow · 体验选取（仅本地测试）");
-        let filter = wide("所有文件\0*.*\0");
-        let mut ofn = OPENFILENAMEW {
-            lStructSize: size_of::<OPENFILENAMEW>() as u32,
-            lpstrFile: s.as_mut_ptr(),
-            nMaxFile: s.len() as u32,
-            lpstrFilter: filter.as_ptr(),
-            lpstrTitle: title.as_ptr(),
-            Flags: OFN_DONTADDTORECENT | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER,
-            ..Default::default()
-        };
-        if GetOpenFileNameW(&mut ofn) != 0 {
-            let n = s.iter().position(|x| *x == 0).unwrap_or(s.len());
-            let msg = wide(&format!(
-                "已选中以下文件，仅显示路径，不会上传。\n\n{}",
-                String::from_utf16_lossy(&s[..n])
-            ));
-            MessageBoxW(
-                null_mut(),
-                msg.as_ptr(),
-                wide("JustNow").as_ptr(),
-                MB_OK | MB_ICONINFORMATION,
-            );
-        }
-        CoUninitialize();
-    });
-}
-
 pub fn is_candidate(hwnd: HWND) -> bool {
     class(hwnd) == "#32770"
 }
@@ -416,7 +429,7 @@ mod tests {
     }
     fn row(open: RECT, occupied: Vec<(i32, i32)>) -> ButtonRow {
         ButtonRow {
-            dialog: null_mut(),
+            dialog: std::ptr::null_mut(),
             open,
             occupied,
         }

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Assemble an x64 MSVC release; collect notices only from the locked build graph."""
+"""Package x64 Windows builds with notices from the locked build graph."""
+import argparse
 import hashlib
 import json
 import os
@@ -9,7 +10,6 @@ import subprocess
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-TRIPLE = "x86_64-pc-windows-msvc"
 
 
 def run(*args):
@@ -31,12 +31,18 @@ def notices(directory):
 
 
 def main():
-    meta = json.loads(run("cargo", "metadata", "--locked", "--format-version=1", "--filter-platform", TRIPLE))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--llvm-mingw", type=Path, help="LLVM MinGW root for local test builds")
+    llvm = parser.parse_args().llvm_mingw
+    triple = "x86_64-pc-windows-gnullvm" if llvm else "x86_64-pc-windows-msvc"
+    meta = json.loads(run("cargo", "metadata", "--locked", "--format-version=1", "--filter-platform", triple))
     root = next(p for p in meta["packages"] if p["name"] == "justnow" and not p["source"])
     version = root["version"]
-    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
-        raise ValueError("Expected a release version")
-    exe = Path(meta["target_directory"]) / TRIPLE / "release" / "justnow.exe"
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-test\.[0-9]+)?", version):
+        raise ValueError("Expected a release or numbered test version")
+    if llvm and "-test." not in version:
+        raise ValueError("Use the MSVC workflow for releases")
+    exe = Path(meta["target_directory"]) / triple / "release" / "justnow.exe"
     rust_version = run("rustc", "--version")
     prefix = f"JustNow-Windows-x64-{version}"
     dist = ROOT / "dist"
@@ -44,6 +50,11 @@ def main():
     output = dist / (prefix + ".zip")
     temporary = output.with_suffix(".zip.tmp")
     contents = {"JustNow.exe": exe, "LICENSE": ROOT / "LICENSE"}
+    if llvm:
+        contents["licenses/llvm/LICENSE.TXT"] = llvm / "LICENSE.TXT"
+        notices_dir = llvm / "x86_64-w64-mingw32" / "share" / "mingw32"
+        for name in ("COPYING", "COPYING.MinGW-w64.txt", "COPYING.MinGW-w64-runtime.txt", "COPYING.winpthreads.txt"):
+            contents["licenses/mingw/" + name] = notices_dir / name
     docs = Path(run("rustc", "--print", "sysroot")) / "share" / "doc" / "rust"
     for name in ("core-dependencies.txt", "Rust-licenses.html", "README.md"):
         contents["licenses/source-notices/" + name] = ROOT / "licenses" / name

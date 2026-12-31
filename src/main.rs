@@ -3,12 +3,22 @@
 mod app;
 #[cfg(windows)]
 mod clip;
+#[cfg(any(windows, test))]
+mod demo;
 #[cfg(windows)]
 mod dialog;
+#[cfg(any(windows, test))]
+mod file_icons;
 #[cfg(windows)]
 mod files;
 #[cfg(any(windows, test))]
 mod history;
+#[cfg(any(windows, test))]
+mod history_image;
+#[cfg(any(windows, test))]
+mod history_paste;
+#[cfg(any(windows, test))]
+mod history_row;
 #[cfg(windows)]
 mod history_win;
 #[cfg(windows)]

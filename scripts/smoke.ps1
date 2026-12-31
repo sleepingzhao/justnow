@@ -178,7 +178,7 @@ try{
     }
     $arguments=@('--folder',('"' + $source.FullName + '"'))
     if($Confirm){$arguments += '--confirm'}
-    $app=Start-Process -FilePath (Resolve-Path $Exe) -ArgumentList $arguments -WindowStyle Hidden -PassThru
+    $app=Start-Process -FilePath (Resolve-Path $Exe) -ArgumentList $arguments -PassThru
     function Read-Metrics($name){
         if($Metrics){
             $app.Refresh()
@@ -189,6 +189,54 @@ try{
     $panel=[Fixture]::FindWindow('JustNow.Sidecar.v1','JustNow')
     Assert-Owner $panel $app
     Read-Metrics "Idle"
+    # Launch the executable again, exactly as from Explorer. The existing
+    # process must supply both the native trial and its regular side panel.
+    $again=Start-Process -FilePath (Resolve-Path $Exe) -PassThru
+    try{
+        if(!$again.WaitForExit(5000) -or $again.ExitCode -ne 0){throw 'Second launch did not hand off'}
+    }finally{
+        $again.Dispose()
+    }
+    $demoTitle='JustNow · 体验选取（仅本地测试）'
+    Wait-Until { [Fixture]::FindWindow('#32770',$demoTitle) -ne 0 } 'No trial chooser on second launch'
+    $dialog=[Fixture]::FindWindow('#32770',$demoTitle)
+    Assert-Owner $dialog $app
+    Wait-Until { [Fixture]::GetForegroundWindow() -eq $dialog -and (Test-Expanded) } 'Trial panel missing'
+    Wait-Until {
+        $area=[Windows.Forms.Screen]::FromHandle($dialog).WorkingArea
+        $d=Get-Box $dialog
+        $p=Get-Box $panel
+        $scale=[Fixture]::GetDpiForWindow($dialog)/96.0
+        $wide=($area.Width -ge 930*$scale)
+        $minWidth=[Math]::Min(900*$scale, $area.Width-370*$scale)
+        $minHeight=[Math]::Min(600*$scale, $area.Height-30*$scale)
+        ($d.Right-$d.Left -ge $minWidth) -and ($d.Bottom-$d.Top -ge $minHeight) -and
+            (!$wide -or ($p.Left -ge $d.Right -and $p.Right -le $area.Right))
+    } 'First trial too small or sidecar not on the right'
+    Test-Click 306 25
+    Wait-Until {Test-Folded} 'Trial panel did not fold'
+    Test-Reopen
+    Start-Sleep -Milliseconds 220
+    Test-Click 100 162
+    if($Confirm){
+        Start-Sleep -Milliseconds 500
+        $openButton=[Fixture]::GetDlgItem($dialog,1)
+        Assert-Owner $openButton $app
+        $null=[Fixture]::PostMessage($openButton,0xf5,0,0)
+    }
+    Wait-Until { [Fixture]::FindWindow('#32770','JustNow') -ne 0 } 'Trial did not return a result'
+    $message=[Fixture]::FindWindow('#32770','JustNow')
+    Assert-Owner $message $app
+    $label=[IntPtr]::Zero
+    $text=[Text.StringBuilder]::new(4096)
+    do {
+        $label=[Fixture]::FindWindowEx($message,$label,'Static',$null)
+        if($label -eq 0){throw 'Trial did not show the selected local path'}
+        $null=[Fixture]::ReadText($label,0x0D,$text.Capacity,$text)
+    } until ($text.ToString().EndsWith($first))
+    $null=[Fixture]::PostMessage($message,0x10,0,0)
+    Wait-Until { ![Fixture]::IsWindowVisible($message) -and ![Fixture]::IsWindowVisible($panel) } 'Trial left a window open'
+    Write-Output 'PASS second launch, trial panel, fold, reopen and local path'
     $kinds=@('fold','open','save','folder')
     if($Image){$kinds+='image'}
     foreach($kind in $kinds){
