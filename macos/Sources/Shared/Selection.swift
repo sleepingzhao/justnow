@@ -1,15 +1,24 @@
 import Foundation
 
+enum DialogFocus {
+    case verified, pending, changed
+}
+
 /// The platform driver must verify the same foreground dialog immediately
 /// before every write. A cancellation can arrive during an AX call.
 protocol DialogDriver {
     var active: Bool { get }
+    var focus: DialogFocus { get }
     func showLocation() -> Bool
     func findLocationField() -> Bool
     func fillAndVerify(_ path: String) -> Bool
     func acceptLocation(_ path: String) -> Bool
     func selectedFiles() -> [URL]?
     func pressOpen(ifStillSelected file: URL) -> Bool
+}
+
+extension DialogDriver {
+    var focus: DialogFocus { active ? .verified : .changed }
 }
 
 enum SelectionOutcome: Equatable {
@@ -48,18 +57,32 @@ enum Selection {
         wait: () -> Void = { Thread.sleep(forTimeInterval: 0.055) }
     ) -> SelectionOutcome {
         guard usable(file) else { return .unavailable }
-        guard driver.active else { return .changed }
+        // A missing AXFocusedWindow can be a single frame in the transition
+        // between a host and a sheet. Only repeat reads. Never replay a key,
+        // a write, Go or Open, and never wait through a different target.
+        func verified() -> Bool {
+            for attempt in 0...5 {
+                switch driver.focus {
+                case .verified: return true
+                case .changed: return false
+                case .pending:
+                    if attempt < 5 { wait() }
+                }
+            }
+            return false
+        }
+        guard verified() else { return .changed }
         guard driver.showLocation() else { return .cannotLocate }
         for _ in 0..<26 {
             wait()
-            guard driver.active else { return .changed }
+            guard verified() else { return .changed }
             guard driver.findLocationField() else { continue }
             guard driver.active, driver.fillAndVerify(file.path) else { return .cannotFill }
             guard automatic else { return .filled }
             guard driver.active, usable(file), driver.acceptLocation(file.path) else { return .review }
             for _ in 0..<24 {
                 wait()
-                guard driver.active else { return .changed }
+                guard verified() else { return .changed }
                 guard singleMatch(driver.selectedFiles(), file) else { continue }
                 guard driver.active, usable(file), driver.pressOpen(ifStillSelected: file) else {
                     return .review

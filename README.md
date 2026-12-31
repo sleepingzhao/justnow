@@ -11,7 +11,7 @@
 | 系统 | 下载 | 快速体验 |
 | --- | --- | --- |
 | Windows 10/11 x64 | [Windows 0.4.1 ZIP](https://github.com/sleepingzhao/justnow/releases/download/v0.4.1/JustNow-Windows-x64-0.4.1.zip) | 解压运行 JustNow.exe，双击托盘图标 |
-| macOS 13+ · Apple Silicon | [Mac 0.4.0 ZIP](https://github.com/sleepingzhao/justnow/releases/download/v0.4.0/JustNow-macOS-arm64-0.4.0.zip) | 解压后将 JustNow.app 放入「应用程序」，从菜单栏选择「试选文件…」 |
+| macOS 13+ · Apple Silicon / Intel | [Mac 0.4.2 ZIP](https://github.com/sleepingzhao/justnow/releases/download/v0.4.2/JustNow-macOS-universal-0.4.2.zip) | 解压后将 JustNow.app 放入「应用程序」，从菜单栏选择「试选文件…」 |
 
 [全部版本与校验值](https://github.com/sleepingzhao/justnow/releases) · [Mac 设置与源码构建](macos/README.md) · [本地试用指南](docs/TESTING.zh-CN.md)
 

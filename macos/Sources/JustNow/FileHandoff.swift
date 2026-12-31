@@ -67,22 +67,28 @@ final class FileHandoff: NSObject, NSDraggingSource {
     private var progress = HandoffProgress()
     private var image: ClipboardFile?
 
-    init?(app: AppController, panel: NSPanel, event: NSEvent) {
+    enum Rejection: String, Error {
+        case obscured = "请移开遮挡文件框的窗口后重试"
+        case focus = "未确认原文件框，请点一下文件框再选"
+        case frame = "未对准文件框，请移回或放大窗口"
+    }
+
+    init(app: AppController, panel: NSPanel, event: NSEvent) throws {
         let point = panel.convertPoint(toScreen: event.locationInWindow)
         let number = NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: panel.windowNumber)
         guard number > 0, let top = NSScreen.screens.first?.frame.maxY,
             NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: panel.windowNumber) == number
-        else { return nil }
-        if let target = app.target, target.action == nil, !app.paused,
-            AX.stillFocused(target), Self.matches(number, target)
-        {
+        else { throw Rejection.obscured }
+        if let target = app.target, target.action == nil, !app.paused {
+            guard AX.stillFocused(target) else { throw Rejection.focus }
+            guard Self.matches(number, target) else { throw Rejection.frame }
             destination = .host(target)
             bounds = PanelGeometry.fromAccessibility(target.frame, primaryTop: top)
         } else if let demo = app.activeDemo, demo.windowNumber == number {
             destination = .trial(demo)
             bounds = demo.frame
         } else {
-            return nil
+            throw Rejection.focus
         }
         self.app = app
         self.number = number
@@ -143,10 +149,14 @@ final class FileHandoff: NSObject, NSDraggingSource {
         // chooser at the press and at the current pointer before offering it a file.
         let pressed = panel.convertPoint(toScreen: event.locationInWindow)
         panel.ignoresMouseEvents = true
+        // Expose the chooser for hit testing while keeping the source
+        // window alive for the original mouse-up event.
+        if !AX.scopedOS { panel.alphaValue = 0 }
         let exposed = HandoffTarget.exposed(source: panel.windowNumber, destination: number) {
             NSWindow.windowNumber(at: pressed, belowWindowWithWindowNumber: 0)
         }
-        guard exposed, current, app.panel === panel, panel.isVisible, view.window === panel,
+        guard exposed else { finish(accepted: false, message: Rejection.obscured.rawValue); return }
+        guard current, app.panel === panel, panel.isVisible, view.window === panel,
               view.source == source, gesture == nil || gesture?.state == .began,
               NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0) == number
         else { finish(accepted: false, message: SelectionOutcome.changed.message); return }
@@ -245,10 +255,12 @@ extension AppController {
             guard files.contains(where: { $0.url == file }), Selection.usable(file)
             else { notice = SelectionOutcome.unavailable.message; return }
         }
-        guard let transfer = FileHandoff(app: self, panel: panel, event: event)
-        else {
+        let transfer: FileHandoff
+        do {
+            transfer = try FileHandoff(app: self, panel: panel, event: event)
+        } catch {
             if let target { AX.trace(target.pid, "handoff.window-mismatch") }
-            notice = SelectionOutcome.changed.message
+            notice = (error as? FileHandoff.Rejection)?.rawValue ?? SelectionOutcome.changed.message
             nextProbe = .distantPast
             return
         }

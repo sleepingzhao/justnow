@@ -188,12 +188,44 @@ enum AX {
     static func stillFocused(_ target: DialogTarget) -> Bool {
         guard authorized(target.pid) else { return false }
         let app = AXUIElementCreateApplication(target.pid)
-        var ref: CFTypeRef?
-        guard AXUIElementSetMessagingTimeout(app, 0.05) == .success,
-            AXUIElementCopyAttributeValue(app, "AXFocusedWindow" as CFString, &ref) == .success,
-            let ref, CFGetTypeID(ref) == AXUIElementGetTypeID(), CFEqual(ref, target.dialog)
-        else { return false }
-        return authorized(target.pid)
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.05
+        func canRead(_ node: AXNode) -> Bool {
+            var owner: pid_t = 0
+            let remaining = deadline - ProcessInfo.processInfo.systemUptime
+            return remaining > 0.001 && AXUIElementGetPid(node, &owner) == .success && owner == target.pid
+                && authorized(target.pid)
+                && AXUIElementSetMessagingTimeout(node, Float(remaining)) == .success
+        }
+        func attached(to window: AXNode) -> [AXNode] {
+            guard canRead(window) else { return [] }
+            var values: CFArray?
+            let status = AXUIElementCopyAttributeValues(window, "AXSheets" as CFString, 0, 2, &values)
+            if status == .success, let sheets = values as? [AXNode], !sheets.isEmpty { return sheets }
+            guard status == .success || status == .attributeUnsupported || status == .noValue,
+                canRead(window),
+                AXUIElementCopyAttributeValues(window, "AXChildren" as CFString, 0, 12, &values) == .success,
+                let children = values as? [AXNode], children.contains(where: { same($0, target.dialog) })
+            else { return [] }
+            var sheets: [AXNode] = []
+            for child in children {
+                var role: CFTypeRef?
+                guard canRead(child),
+                    AXUIElementCopyAttributeValue(child, "AXRole" as CFString, &role) == .success
+                else { return [] }
+                if role as? String == "AXSheet" { sheets.append(child) }
+            }
+            return sheets
+        }
+        for _ in 0..<2 {
+            guard canRead(app) else { return false }
+            var ref: CFTypeRef?
+            let status = AXUIElementCopyAttributeValue(app, "AXFocusedWindow" as CFString, &ref)
+            if status == .noValue || status == .cannotComplete { continue }
+            guard status == .success, let ref, CFGetTypeID(ref) == AXUIElementGetTypeID() else { return false }
+            let window = ref as! AXNode
+            return target.matchesFocus(window, sheets: { attached(to: window) }) && authorized(target.pid)
+        }
+        return false
     }
 
     static func press(_ button: AXUIElement) -> Bool {

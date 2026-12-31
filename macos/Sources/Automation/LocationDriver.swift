@@ -16,20 +16,28 @@ final class LocationDriver: DialogDriver {
         app = AX.application(target.pid)
     }
 
-    var active: Bool {
+    var active: Bool { focus == .verified }
+
+    var focus: DialogFocus {
         guard target.action != nil, !AX.accessDenied, !cancelled(), AX.authorized(target.pid), AX.isFrontmost(app, pid: target.pid),
-            AX.bounds(target.dialog) != nil,
-            let window = AX.element(app, "AXFocusedWindow"),
-            !AX.flag(window, "AXMinimized")
-        else { return false }
-        if AX.same(window, target.dialog) { return true }
-        if AX.sheets(window).contains(where: { AX.same($0, target.dialog) }) { return true }
+            AX.bounds(target.dialog) != nil, !AX.accessDenied
+        else { return .changed }
+        guard let window = AX.element(app, "AXFocusedWindow") else {
+            return !cancelled() && !AX.accessDenied && AX.authorized(target.pid) ? .pending : .changed
+        }
+        guard !AX.flag(window, "AXMinimized"), !AX.accessDenied else { return .changed }
+        if target.matchesFocus(window, sheets: { AX.sheets(window) }) {
+            return !cancelled() && !AX.accessDenied ? .verified : .changed
+        }
         // A go-to sheet may itself become the focused window.
-        if AX.ancestors(window).contains(where: { AX.same($0, target.dialog) }) { return true }
+        if AX.ancestors(window).contains(where: { AX.same($0, target.dialog) }) {
+            return !cancelled() && !AX.accessDenied ? .verified : .changed
+        }
         // Current AppKit can expose GoToWindow as a distinct focused sheet.
         // Require the exact identifier plus a unique live original chooser in this same app.
-        guard AX.isNativeLocationWindow(window) else { return false }
-        return uniqueOriginalChooser()
+        guard AX.isNativeLocationWindow(window), uniqueOriginalChooser(), !AX.accessDenied, !cancelled()
+        else { return .changed }
+        return .verified
     }
 
     private func uniqueOriginalChooser() -> Bool {

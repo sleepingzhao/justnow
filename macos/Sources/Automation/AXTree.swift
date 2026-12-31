@@ -86,6 +86,14 @@ struct DialogTarget {
         guard let other else { return false }
         return pid == other.pid && AX.same(dialog, other.dialog) && (action == nil) == (other.action == nil)
     }
+
+    // AppKit can report either the sheet itself or its containing window.
+    // A parent alone is never enough, even if its title or frame matches.
+    func matchesFocus(_ window: AXNode, sheets: () -> [AXNode]) -> Bool {
+        if AX.same(window, dialog) { return true }
+        let attached = sheets()
+        return attached.count == 1 && AX.same(attached[0], dialog)
+    }
 }
 
 enum DialogProbe {
@@ -96,35 +104,49 @@ enum DialogProbe {
             !AX.flag(window, "AXMinimized"), !AX.accessDenied
         else { AX.trace(pid, "probe-no-focused-window"); return nil }
 
-        // Cache only presentation metadata before touching remote children.
-        // A folder chooser also uses open-panel. Require an explicit file action.
+        // Resolve the focused sheet before inspecting protected children.
+        // Depending on AppKit's presentation, focus can alternate between
+        // the chooser and its host even without a change of application.
         var preview: DialogTarget?
+        guard canInspect(window, pid: pid, preview: &preview) else { return nil }
+        if let previous, previous.pid == pid, previous.action == nil, AX.same(window, previous.dialog) {
+            return preview
+        }
+        let sheets = AX.sheets(window)
+        guard AX.authorized(pid) else { return nil }
+        if AX.accessDenied { return preview }
+        guard sheets.count <= 1 else { return nil }
+        let node = sheets.first ?? window
+        if !sheets.isEmpty {
+            guard canInspect(node, pid: pid, preview: &preview) else { return nil }
+            if let previous, previous.pid == pid, previous.action == nil, AX.same(node, previous.dialog) {
+                return preview
+            }
+            guard AX.sheets(node).isEmpty else { return nil }
+        }
+        let candidate = inspectChooser(node, pid: pid, tracking: previous)
+        guard AX.authorized(pid) else { return nil }
+        return AX.accessDenied ? preview : candidate
+    }
+
+    private static func canInspect(_ window: AXNode, pid: pid_t, preview: inout DialogTarget?) -> Bool {
+        preview = nil
+        // A folder chooser also uses open-panel. Require an explicit file action.
         let identifier = AX.text(window, "AXIdentifier").lowercased()
-        if identifier == "save-panel" { return nil }
+        if identifier == "save-panel" { return false }
         if DialogSignals.nativeOpenIDs.contains(identifier) {
             let role = AX.text(window, "AXRole")
             let label = DialogSignals.normalized(AX.text(window, role == "AXSheet" ? "AXDescription" : "AXTitle"))
-            if DialogSignals.exclusions.contains(where: label.contains) { return nil }
+            if DialogSignals.exclusions.contains(where: label.contains) { return false }
             if (role == "AXSheet" || role == "AXWindow"), DialogSignals.openActions.contains(label),
                 let frame = AX.bounds(window), frame.width >= 320, frame.height >= 200 {
                 preview = DialogTarget(pid: pid, dialog: window, action: nil, frame: frame, buttonFrame: nil)
             }
         }
-        if let previous, previous.pid == pid, previous.action == nil, AX.same(window, previous.dialog) {
-            return preview // Don't poll a refused subtree for this window.
-        }
-        let candidate = inspectWindow(window, pid: pid, tracking: previous)
-        guard AX.authorized(pid) else { return nil }
-        return AX.accessDenied ? preview : candidate
+        return !AX.accessDenied
     }
 
-    private static func inspectWindow(_ window: AXNode, pid: pid_t, tracking previous: DialogTarget?) -> DialogTarget? {
-        let sheets = AX.sheets(window)
-        guard !AX.accessDenied else { return nil }
-        guard sheets.count <= 1 else { return nil }
-        let node = sheets.first ?? window
-        // Suspend the companion while the chooser has its own modal sheet.
-        if !sheets.isEmpty && !AX.sheets(node).isEmpty { return nil }
+    private static func inspectChooser(_ node: AXNode, pid: pid_t, tracking previous: DialogTarget?) -> DialogTarget? {
         if let previous, pid == previous.pid, AX.same(node, previous.dialog),
             let action = previous.action, let frame = AX.bounds(node), let button = AX.bounds(action)
         {

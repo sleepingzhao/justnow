@@ -170,6 +170,24 @@ enum AccessibilityTests {
         let sheetPreview = probe()!
         precondition(sheetPreview.action == nil)
         AX.accessDenied = false
+        app["AXFocusedWindow"] = host
+        precondition(sheetPreview.same(as: probe()), "Keep a restricted chooser when its parent has focus")
+        AX.accessDenied = false
+        precondition(sheetPreview.same(as: DialogProbe.find(pid: pid, tracking: sheetPreview)) && !AX.accessDenied,
+                     "Tracking the parent must not revisit the refused subtree")
+        precondition(sheetPreview.matchesFocus(dialog, sheets: { fatalError("Already focused") }))
+        precondition(sheetPreview.matchesFocus(host, sheets: { AX.sheets(host) }))
+        let replacement = AXNode("AXSheet", id: "open-panel")
+        replacement["AXDescription"] = "打开"
+        replacement.frame = dialog.frame
+        host["AXSheets"] = [replacement]
+        precondition(!sheetPreview.matchesFocus(host, sheets: { AX.sheets(host) }),
+                     "Matching labels and geometry do not establish the same chooser")
+        host["AXSheets"] = [dialog, replacement]
+        precondition(!sheetPreview.matchesFocus(host, sheets: { AX.sheets(host) }) && probe() == nil,
+                     "Never guess between multiple sheets")
+        host["AXSheets"] = [dialog]
+        app["AXFocusedWindow"] = dialog
         AX.deniedWindow = nil
         dialog["AXDescription"] = "选择文件夹"
         precondition(probe() == nil)
@@ -206,17 +224,70 @@ enum AccessibilityTests {
             dialog["AXSheets"] = nil
             list["AXSelectedRows"] = [row]
         }
-        func perform(automatic: Bool = true) -> SelectionOutcome {
+        func perform(automatic: Bool = true, wait: () -> Void = {}) -> SelectionOutcome {
             AX.events = []
             app["AXFocusedUIElement"] = search
             dialog["AXSheets"] = nil
             field["AXValue"] = nil
             let driver = LocationDriver(target: target, cancelled: { false })
-            return Selection.run(driver, file: url, automatic: automatic, wait: {})
+            return Selection.run(driver, file: url, automatic: automatic, wait: wait)
         }
         precondition(perform(automatic: false) == .filled && AX.events == ["location", "fill"])
         precondition(AX.text(field, "AXValue") == url.path && search["AXValue"] == nil)
         precondition(perform() == .opened && AX.events == ["location", "fill", "go-button", "open-button"])
+        // Modal transitions can temporarily clear AXFocusedWindow without
+        // changing the foreground app. Do not write until the same host returns.
+        let showSheet = AX.onLocation
+        let finishSheet = AX.onGo
+        var transitions = 0
+        AX.onLocation = {
+            showSheet()
+            app["AXFocusedWindow"] = nil
+        }
+        AX.onGo = {
+            finishSheet()
+            app["AXFocusedWindow"] = nil
+        }
+        let delayed = perform {
+            transitions += 1
+            if transitions == 3 || transitions == 6 { app["AXFocusedWindow"] = host }
+        }
+        precondition(delayed == .opened && AX.events == ["location", "fill", "go-button", "open-button"],
+                     "Interrupted focus while the location sheet opens and closes")
+        app["AXFocusedWindow"] = host
+        AX.onGo = finishSheet
+        transitions = 0
+        let replaced = perform {
+            transitions += 1
+            if transitions == 2 { app["AXFocusedWindow"] = AXNode("AXWindow") }
+            if transitions == 3 { app["AXFocusedWindow"] = host }
+        }
+        precondition(replaced == .changed && transitions == 2 && AX.events == ["location"],
+                     "An unrelated window ends the transaction without waiting for the original to return")
+        app["AXFocusedWindow"] = host
+        transitions = 0
+        let revoked = perform {
+            transitions += 1
+            if transitions == 2 { AX.trusted = false }
+        }
+        precondition(revoked == .changed && transitions == 2 && AX.events == ["location"])
+        AX.trusted = true
+        app["AXFocusedWindow"] = host
+        AX.onLocation = showSheet
+        app["AXFocusedWindow"] = nil
+        transitions = 0
+        let coldClick = perform {
+            transitions += 1
+            if transitions == 2 { app["AXFocusedWindow"] = host }
+        }
+        precondition(coldClick == .opened && AX.events == ["location", "fill", "go-button", "open-button"],
+                     "A brief missing focused window on first click must not drop or replay the action")
+        app["AXFocusedWindow"] = nil
+        transitions = 0
+        let noWindow = perform { transitions += 1 }
+        precondition(noWindow == .changed && transitions == 5 && AX.events.isEmpty)
+        app["AXFocusedWindow"] = host
+        print("PASS first click, attached chooser, transient focus, target change and permission revocation")
         // Run the real driver through the native standalone variant, including
         // AppKit's button IDs and the final selection readback before AXPress.
         app["AXFocusedWindow"] = dialog

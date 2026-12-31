@@ -7,8 +7,12 @@ plist=$app/Contents/Info.plist
 version=$(plutil -extract CFBundleShortVersionString raw -o - "$plist")
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 arch=$(lipo -archs "$app/Contents/MacOS/JustNow")
-[[ "$arch" = arm64 ]] || { echo "Refusing to label '$arch' Apple Silicon" >&2; exit 2; }
-zip="JustNow-macOS-arm64-$version.zip"
+case "$arch" in
+    "arm64 x86_64"|"x86_64 arm64") arch=universal ;;
+    arm64|x86_64) ;;
+    *) echo "Unsupported architecture '$arch'" >&2; exit 2 ;;
+esac
+zip="JustNow-macOS-$arch-$version.zip"
 stage=$(mktemp -d dist/.justnow-zip.XXXXXXXX)
 trap 'rm -rf -- "$stage"' EXIT
 codesign --verify --deep --strict "$app"
