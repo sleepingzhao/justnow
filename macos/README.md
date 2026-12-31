@@ -2,7 +2,7 @@
 
 **纯离线运行，无需联网或登录。** JustNow 在本机整理最近文件和剪贴板历史，不上传文件或剪贴板内容。剪贴板历史默认关闭，开启后只在本机内存保留到本次运行结束。
 
-支持 macOS 13 或更高版本，通用下载包适用于 Apple Silicon 和 Intel Mac。AppKit 负责菜单栏和非激活面板，SwiftUI 负责界面，Rust 负责文件筛选、排序和 PNG 编码。
+支持 macOS 13 或更高版本，下载包适用于 Apple Silicon，源码支持 Intel 构建。AppKit 负责菜单栏和非激活面板，SwiftUI 负责界面，Rust 负责文件筛选、排序和 PNG 编码。
 
 ## 剪贴板历史
 
@@ -30,7 +30,7 @@
 
 ## 下载版与只读检查
 
-解压 Mac 通用版 ZIP，将 **JustNow.app** 拖入“应用程序”。启动后可在菜单栏找到它。当前未使用 Developer ID 签名或 Apple 公证。若 macOS 拒绝开启，请保留系统保护，选择从你已审查的源码自行构建。无需给终端、测试工具或整块磁盘添加权限。
+将 release 中的 Apple Silicon ZIP 解压，将 **JustNow.app** 拖入“应用程序”；它是菜单栏应用。当前未使用 Developer ID 签名或 Apple 公证。若 macOS 拒绝开启，请保留系统保护，选择从你已审查的源码自行构建。无需给终端、测试工具或整块磁盘添加权限。
 
 可选：在终端运行 `/Applications/JustNow.app/Contents/MacOS/JustNow --self-test`，用一次性样本验证成品的离屏 AppKit/SwiftUI 和 Swift↔Rust 文件扫描，不会显示窗口、读剪贴板或请求辅助功能。这不是其他 App 的真实文件框测试。`--check-accessibility` 只查询此进程的授权状态，不请求授权；以正常启动时设置页显示为准。
 

@@ -20,7 +20,7 @@
 
 - `dist/JustNow.app/Contents/MacOS/JustNow --self-test`：实际包内可执行入口，在离屏控件和临时合成目录上检查 UI、图标、书签和 Rust 扫描；不会读取个人剪贴板或索取权限。
 - `dist/JustNow.app/Contents/MacOS/JustNow --check-accessibility`：只打印该程序此刻是否已经获得辅助功能授权。不能证明外部文件框已经选取成功。
-- `bash scripts/package-macos-app.sh`：按构建架构生成单架构或通用版 ZIP，重新解压后检查代码签名并再次运行包内自检。
+- `bash scripts/package-macos-app.sh`：生成 Apple Silicon ZIP，重新解压后检查代码签名并再次运行包内自检。
 - Windows 的原生 CI 先运行 Rust 测试，再用 MSVC 构建、解压并启动打包后的可执行文件，核对 x64、版本和托盘窗口后退出。托盘烟测不代替真人点击。需要完整交互回归时，在一次性 Windows 桌面运行 `scripts/smoke.ps1`，可另跑浏览器的本地测试页。不要把网页、工作文件或日常剪贴板当作测试夹具。
 
 ## 剪贴板历史

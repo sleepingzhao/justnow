@@ -1,4 +1,4 @@
-name: macOS Universal
+name: macOS Apple Silicon
 on:
   workflow_dispatch:
   push:
@@ -20,13 +20,13 @@ jobs:
       - name: Confirm architecture and toolchain
         run: |
           test "$(uname -m)" = arm64
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rust-docs --target x86_64-apple-darwin
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rust-docs
           swiftc --version
           rustc -Vv
       - name: Test the Rust core, build the native application, and run Swift integration tests
         run: |
           cargo test --locked -p justnow-core --all-features
-          bash macos/build.sh --from-source --fixture --universal
+          bash macos/build.sh --from-source --fixture
       - name: Package, re-extract, verify signature and exercise the installed entry point
         run: |
           # Confirm both runtime paths are included in the distributed binary.
@@ -37,9 +37,9 @@ jobs:
       - name: Save the checked application
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: JustNow-macOS-universal
+          name: JustNow-macOS-arm64
           path: |
-            dist/JustNow-macOS-universal-*.zip
-            dist/JustNow-macOS-universal-*.zip.sha256
+            dist/JustNow-macOS-arm64-*.zip
+            dist/JustNow-macOS-arm64-*.zip.sha256
           if-no-files-found: error
           compression-level: 0
